@@ -19,6 +19,7 @@ ENGINES = {
     "terra": "life_cube.engines.terra",
     "slope": "life_cube.engines.slope",
     "iron": "life_cube.engines.iron",
+    "bots": "life_cube.engines.bots",
 }
 
 _cache = {}
