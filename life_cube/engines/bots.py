@@ -32,7 +32,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import Rules, seeding_json
-from .iron import DIRS, U32, downhill, hash32, neighbours2, relief, shift2, thr
+from ..terrain import TERRAIN_LABEL, TERRAIN_RANGE, make_relief
+from .iron import DIRS, U32, downhill, hash32, relief, shift2, thr
 
 # ------------------------------------------------------------------ константы
 MAX_STRAINS = 64            # слотов геномов (= «видов» для панели); species — uint8
@@ -230,6 +231,7 @@ class BotsConfig:
     stone_fraction: float = 0.35
     hill_radius: float = 0.8
     hill_roughness: float = 0.3
+    terrain: int = 0                # 0 гора / 1 плоско / 2 шум / 3 холмы / 4 хребет (см. terrain.py)
     soil_start: float = 0.0
 
     # климат
@@ -347,12 +349,12 @@ class BotsRules(Rules):
     can_fork = True
     can_seed = True
 
-    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "stone_fraction", "hill_radius", "hill_roughness",
+    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "terrain", "stone_fraction", "hill_radius", "hill_roughness",
                     "day_len", "year_len", "sun_max", "rain_rate", "rain_amount", "dry_rate",
                     "mineral_per_col", "lowland_bonus", "decay_rate", "pump_reach",
                     "e_div", "e_div_cost", "e_child", "e_move", "e_give", "e_detritus", "absorb",
                     "max_age", "mutate", "max_new_species", "kin_thr", "seed_density")
-    WORLD_RANGES = {"n": [16, 128, 16], "stone_fraction": [0.1, 0.7, 0.05], "hill_radius": [0.3, 1.2, 0.05],
+    WORLD_RANGES = {"n": [16, 128, 16], "terrain": TERRAIN_RANGE, "stone_fraction": [0.1, 0.7, 0.05], "hill_radius": [0.3, 1.2, 0.05],
                     "hill_roughness": [0.0, 0.8, 0.05], "day_len": [16, 1000, 8], "year_len": [0, 20000, 100],
                     "sun_max": [1, 7, 1], "rain_rate": [0.0, 0.2, 0.005], "rain_amount": [0, 15, 1],
                     "dry_rate": [0.0, 1.0, 0.05], "mineral_per_col": [0, 200, 1], "lowland_bonus": [0.0, 4.0, 0.25],
@@ -361,7 +363,7 @@ class BotsRules(Rules):
                     "e_move": [0, 16, 1], "e_give": [1, 64, 1], "e_detritus": [0, 32, 1], "absorb": [0, 7, 1],
                     "max_age": [10, 255, 1], "mutate": [0.0, 0.5, 0.005], "max_new_species": [0, 16, 1],
                     "kin_thr": [0, 40, 1], "seed_density": [0.0, 0.5, 0.01]}
-    WORLD_LABELS = {"n": "размер куба", "seed_world": "сид мира", "seed_mut": "сид жизни",
+    WORLD_LABELS = {"n": "размер куба", "seed_world": "сид мира", "seed_mut": "сид жизни", "terrain": TERRAIN_LABEL,
                     "stone_fraction": "высота горы", "hill_radius": "радиус горы", "hill_roughness": "складки",
                     "day_len": "сутки (тиков)", "year_len": "год (тиков, 0 — без сезонов)",
                     "sun_max": "солнце в полдень", "rain_rate": "дождь: шанс в столбце",
@@ -381,7 +383,7 @@ class BotsRules(Rules):
     def init_state(self, cfg, xp):
         rng = np.random.default_rng(cfg.seed_world)
         n = cfg.n
-        stone_h = relief(cfg, rng)
+        stone_h = make_relief(cfg, rng, relief, margin=6)
         soil_h = np.zeros((n, n), np.int32)
         surf = stone_h + soil_h
         rel = (surf - surf.min()) / max(surf.max() - surf.min(), 1)

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import Rules, seeding_json
+from ..terrain import TERRAIN_LABEL, TERRAIN_RANGE, make_relief
 
 U32 = np.uint32
 
@@ -118,6 +119,7 @@ class IronConfig:
     stone_fraction: float = 0.4
     hill_radius: float = 0.8
     hill_roughness: float = 0.3
+    terrain: int = 0                # 0 гора / 1 плоско / 2 шум / 3 холмы / 4 хребет (см. terrain.py)
     soil_start: float = 1.0
 
     # --- вариант 0: жизнь 3D ---
@@ -232,13 +234,13 @@ class IronRules(Rules):
     terrain_changes = True
     can_seed = True
 
-    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "variant", "stone_fraction", "hill_radius",
+    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "variant", "terrain", "stone_fraction", "hill_radius",
                     "hill_roughness", "soil_start", "cyc_threshold", "cyc_states",
                     "birth_lo", "birth_hi", "survive_lo", "survive_hi", "spore", "life_density",
                     "rain_rate", "rain_amount", "dry_rate", "erode_rate", "slide_drop", "slide_rate",
                     "trunk", "branch", "spacing", "crown_light", "tree_seed", "spore_rate",
                     "p_shock", "mutate", "rescue", "seed_density", "seed_animals")
-    WORLD_RANGES = {"n": [16, 128, 16], "variant": [0, 2, 1], "cyc_threshold": [1, 26, 1],
+    WORLD_RANGES = {"n": [16, 128, 16], "variant": [0, 2, 1], "terrain": TERRAIN_RANGE, "cyc_threshold": [1, 26, 1],
                     "cyc_states": [3, 8, 1], "stone_fraction": [0.1, 0.7, 0.05],
                     "hill_radius": [0.3, 1.2, 0.05], "hill_roughness": [0.0, 0.8, 0.05],
                     "soil_start": [0.0, 3.0, 0.5],
@@ -252,7 +254,7 @@ class IronRules(Rules):
                     "mutate": [0.0, 0.05, 0.001], "rescue": [1, 256, 1],
                     "seed_density": [0.0, 0.5, 0.01], "seed_animals": [0.0, 0.2, 0.005]}
     WORLD_LABELS = {"n": "размер куба", "seed_world": "сид мира", "seed_mut": "сид жизни",
-                    "variant": "вариант: 0 жизнь 3D / 1 экология / 2 волны",
+                    "variant": "вариант: 0 жизнь 3D / 1 экология / 2 волны", "terrain": TERRAIN_LABEL,
                     "cyc_threshold": "волны: порог соседей", "cyc_states": "волны: цветов по кругу",
                     "stone_fraction": "высота горы", "hill_radius": "радиус горы",
                     "hill_roughness": "складки", "soil_start": "почвы в низинах на старте",
@@ -295,7 +297,7 @@ class IronRules(Rules):
     def init_state(self, cfg, xp):
         rng = np.random.default_rng(cfg.seed_world)
         n = cfg.n
-        stone_h = relief(cfg, rng)
+        stone_h = make_relief(cfg, rng, relief, margin=6)
         soil_h = np.zeros((n, n), np.int32)
         if cfg.soil_start > 0 and cfg.variant == 1:
             rel = (stone_h - stone_h.min()) / max(stone_h.max() - stone_h.min(), 1)

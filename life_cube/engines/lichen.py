@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..terrain import TERRAIN_LABEL, TERRAIN_RANGE, make_relief
 from . import Rules, fork_dynamic
 from ..fields import light_field
 
@@ -55,6 +56,7 @@ class LichenConfig:
 
     # рельеф
     floor: int = 2                  # плоское каменное дно
+    terrain: int = 0                # 0 гора / 1 плоско / 2 шум / 3 холмы / 4 хребет (см. terrain.py)
     stone_fraction: float = 0.30    # высота возвышенности (доля куба)
     hill_radius: float = 0.55       # радиус холма (доля половины стороны)
     hill_roughness: float = 0.25    # шероховатость склонов
@@ -126,16 +128,16 @@ class LichenRules(Rules):
     dynamic_species = True
     can_fork = True
     terrain_changes = True
-    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "stone_fraction", "hill_radius",
+    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "terrain", "stone_fraction", "hill_radius",
                     "rain_rate", "wet_decay", "wash", "erode_rate", "stress_mut",
                     "mut_scale", "max_new_species", "lifespan", "p_shock")
-    WORLD_RANGES = {"n": [32, 256, 32], "stone_fraction": [0.1, 0.6, 0.01],
+    WORLD_RANGES = {"n": [32, 256, 32], "terrain": TERRAIN_RANGE, "stone_fraction": [0.1, 0.6, 0.01],
                     "hill_radius": [0.2, 1.0, 0.05], "rain_rate": [0.0, 0.3, 0.005],
                     "wet_decay": [0.0, 0.95, 0.05], "wash": [0.0, 1.0, 0.05],
                     "erode_rate": [0.0, 1.0, 0.05], "stress_mut": [0.0, 1.0, 0.02],
                     "mut_scale": [0.02, 0.6, 0.02], "max_new_species": [0, 16, 1],
                     "lifespan": [20, 2000, 10], "p_shock": [0, 0.01, 0.0001]}
-    WORLD_LABELS = {"n": "размер куба", "seed_world": "сид мира", "seed_mut": "сид мутаций",
+    WORLD_LABELS = {"n": "размер куба", "seed_world": "сид мира", "seed_mut": "сид мутаций", "terrain": TERRAIN_LABEL,
                     "stone_fraction": "высота горы (доля куба)", "hill_radius": "радиус горы",
                     "rain_rate": "дождь: доля столбцов за поколение", "wet_decay": "вода: сколько остаётся",
                     "wash": "смыв почвы водой", "erode_rate": "скорость проедания камня",
@@ -147,7 +149,7 @@ class LichenRules(Rules):
     def init_state(self, cfg, xp):
         rng = np.random.default_rng(cfg.seed_world)
         n = cfg.n
-        stone_h = hill_relief(cfg, rng)                  # (n,n) высота камня
+        stone_h = make_relief(cfg, rng, hill_relief, margin=6)   # (n,n) высота камня
         soil_h = np.zeros((n, n), np.int32)
         species = np.zeros((n, n, n), np.uint8)
         xx, yy = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")

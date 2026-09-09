@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..terrain import TERRAIN_LABEL, TERRAIN_RANGE, make_relief
 from . import Rules
 from ..fields import light_field
 
@@ -106,6 +107,7 @@ class SlopeConfig:
 
     # рельеф
     floor: int = 3                  # плоское каменное дно
+    terrain: int = 0                # 0 гора / 1 плоско / 2 шум / 3 холмы / 4 хребет (см. terrain.py)
     stone_fraction: float = 0.42    # высота горы (доля куба)
     hill_radius: float = 0.75
     hill_roughness: float = 0.30
@@ -188,14 +190,14 @@ class SlopeRules(Rules):
     terrain_changes = True
     can_seed = True
 
-    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "stone_fraction", "hill_radius",
+    WORLD_PARAMS = ("n", "seed_world", "seed_mut", "terrain", "stone_fraction", "hill_radius",
                     "hill_roughness", "rain_rate", "rain_amount", "rain_decay",
                     "water_flow", "soil_slide", "erode_rate", "growth_cost",
                     "soil_start", "crown_light", "trunk_spacing", "seed_range", "seed_fall", "seed_maturity",
                     "mutate_rate", "mutate_rescue",
                     "seed_density", "seed_tree",
                     "seed_animals", "p_shock")
-    WORLD_RANGES = {"n": [32, 256, 32], "stone_fraction": [0.15, 0.7, 0.01],
+    WORLD_RANGES = {"n": [32, 256, 32], "terrain": TERRAIN_RANGE, "stone_fraction": [0.15, 0.7, 0.01],
                     "hill_radius": [0.3, 1.2, 0.05], "hill_roughness": [0.0, 0.8, 0.02],
                     "rain_rate": [0.0, 0.3, 0.005], "rain_amount": [0.0, 2.0, 0.05],
                     "rain_decay": [0.8, 0.999, 0.001], "soil_slide": [0.0, 1.0, 0.02],
@@ -207,7 +209,7 @@ class SlopeRules(Rules):
                     "mutate_rate": [0.0, 0.02, 0.0005],
                     "mutate_rescue": [1.0, 200.0, 5.0],
                     "water_flow": [0.0, 0.9, 0.05], "p_shock": [0.0, 0.01, 0.0002]}
-    WORLD_LABELS = {"n": "размер куба", "seed_world": "сид мира", "seed_mut": "сид жизни",
+    WORLD_LABELS = {"n": "размер куба", "seed_world": "сид мира", "seed_mut": "сид жизни", "terrain": TERRAIN_LABEL,
                     "stone_fraction": "высота горы", "hill_radius": "радиус горы",
                     "hill_roughness": "складки склона", "rain_rate": "дождь: доля столбцов",
                     "rain_amount": "дождь: сколько льёт", "rain_decay": "высыхание",
@@ -230,7 +232,7 @@ class SlopeRules(Rules):
     def init_state(self, cfg, xp):
         rng = np.random.default_rng(cfg.seed_world)
         n = cfg.n
-        stone_h = hill_relief(cfg, rng)
+        stone_h = make_relief(cfg, rng, hill_relief, margin=8)
         soil_h = np.zeros((n, n), np.int32)
         if cfg.soil_start > 0:
             # Тонкий слой почвы в низинах, дальше её делает мох. Слой именно
