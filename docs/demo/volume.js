@@ -1,7 +1,7 @@
-import {anatomy,bodySize} from './morph.js';
+import {bodySize} from './morph.js';
 // Orthographic presentation: x and y belong to the simulation; z is elevation.
 import {W,H} from './colony.js';
-import {R,NX,NY,deltaX,latitude} from './planet.js';
+import {NX,NY,deltaX,latitude} from './planet.js';
 const vertex=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 position;
@@ -53,7 +53,7 @@ const fragment=`#version 300 es
 precision highp float;
 in vec3 color,surface,location;
 in vec2 disk,etch;
-uniform float pixelRatio, strength;
+uniform float pixelRatio, strength, simTime;
 uniform highp int shape;
 out vec4 outColor;
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -61,39 +61,66 @@ float soilNoise(vec2 p){
  vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
 }
+float capsule(vec2 p,vec2 a,vec2 b,float ra,float rb){
+ vec2 v=b-a;float t=clamp(dot(p-a,v)/max(dot(v,v),.0001),0.,1.);
+ return length(p-a-t*v)-mix(ra,rb,t);
+}
+float joinGel(float a,float b,float k){
+ float h=max(k-abs(a-b),0.)/k;
+ return min(a,b)-h*h*k*.25;
+}
 void main(){
- vec3 n=normalize(surface),light=normalize(vec3(-.5,-.6,.8));
- if(shape==3){
-   float r=dot(disk,disk);if(r>1.)discard;
-   n=normalize(vec3(disk.x,disk.y,sqrt(1.-r)));
- }
- float diffuse=clamp(dot(n,light),0.,1.);
- float ink=.16+.64*pow(1.-diffuse,1.35);
- vec2 grid=gl_FragCoord.xy/(3.25*pixelRatio);
+ vec3 n=normalize(surface);
+ float light=clamp(dot(n,normalize(vec3(-.4,-.6,.8))),0.,1.);
+ vec3 navy=vec3(.035,.076,.175);
  if(shape==0){
-   ink=.07+.65*pow(1.-diffuse,2.)+.07*soilNoise(location.xy*.017);
-
- }else if(shape==4){
-   // Rows follow the flared mouth, the curved neck and the inner wall.
-   grid=etch;
-   ink=.045+.51*pow(1.-diffuse,1.8)+.22*step(.52,etch.y/38.);
- }else if(shape==3){
-   ink=.38+.56*(1.-diffuse);
+   float clouds=.55*soilNoise(location.xy*.006)+.30*soilNoise(location.xy*.023)+.15*soilNoise(location.xy*.11);
+   outColor=vec4(mix(navy,vec3(.11,.22,.33),clouds*(.4+.65*light)),1.);return;
+ }
+ if(shape==2){
+   outColor=vec4(mix(navy,vec3(.10,.24,.31)+color*.13,.5+.42*light),1.);return;
+ }
+ vec2 p=disk;float seed=color.r*61., spread=color.g;
+ float wave=sin(simTime*1.35+seed);
+ float d;
+ if(shape==3){
+   float a=atan(p.y,p.x);
+   d=length(p)-(.65+.13*sin(3.*a+seed)+.08*cos(5.*a-seed));
  }else{
-   ink+=.18*(.6-dot(color,vec3(.30,.59,.11)));
+   // Warp a connected network of tapered veins; soft unions produce pools at junctions.
+   p+=.045*vec2(sin(p.y*8.+seed+wave),sin(p.x*7.-seed+.6*wave));
+   d=length(p*vec2(1.05,1.35))-(.12+.05*color.b);
+   int arms=3+int(color.b*3.99);
+   for(int i=0;i<6;i++){
+     if(i>=arms)break;
+     float f=float(i),theta=6.28318*(f+.18*sin(seed+f))/float(arms)+seed;
+     vec2 u=vec2(cos(theta),sin(theta)),v=vec2(-u.y,u.x);
+     float bend=sin(seed*2.+f*2.7),len=.50+.24*fract(seed*.51+f*.618)+.09*spread;
+     vec2 a=u*len*.44+v*(.105*bend+.03*wave);
+     vec2 b=u*len*.77-v*.12*bend,tip=u*len+v*.08*bend;
+     float arm=capsule(p,vec2(0),a,.11,.057);
+     arm=joinGel(arm,capsule(p,a,b,.057,.032),.06);
+     arm=joinGel(arm,capsule(p,b,tip,.032,.052+.021*sin(seed+f)),.045);
+     vec2 fork=b+u*.06+v*(.11+.12*spread)*(bend>0.?1.:-1.);
+     arm=joinGel(arm,capsule(p,b,fork,.037,.026),.045);
+     if(spread>.45 && i%2==0){
+       vec2 elbow=a+v*.23;
+       arm=joinGel(arm,capsule(p,a,elbow,.046,.026),.04);
+       arm=joinGel(arm,capsule(p,elbow,fork,.026,.034),.04);
+     }
+     d=joinGel(d,arm,.09);
+   }
  }
- grid.x+=.5*mod(floor(grid.y),2.);
- float radius=sqrt(clamp(ink,0.,.94)/3.14159);
- float dist=length(fract(grid)-.5);
- float aa=clamp(.65*max(fwidth(dist),.03),.025,.24);
- float mark=1.-smoothstep(radius-aa,radius+aa,dist);
- if(shape==4){
-   float footprint=max(length(dFdx(etch)),length(dFdy(etch)));
-   mark=mix(mark,ink,smoothstep(.35,1.,footprint));
- }
- if(shape==3)mark=mix(mark,ink,.65);
- if(shape==0)mark*=.70;
- outColor=vec4(vec3(mix(.991,.045,strength*clamp(mark,0.,1.))),1.);
+ float aa=max(.001,fwidth(d));if(d>aa*.5)discard;
+ float edge=1.-smoothstep(-aa,aa,d),depth=smoothstep(0.,shape==3?.45:.11,-d);
+ float veins=.55*soilNoise(p*8.+seed)+.3*soilNoise(p*23.-seed)+.15*soilNoise(p*64.);
+ float pigment=clamp(veins*2.15-.62+color.b*.13,0.,1.);
+ vec3 flesh=mix(vec3(.22,.38,.07),vec3(.98,.82,.075),pigment);
+ flesh=mix(vec3(.82,.83,.17),flesh,depth);
+ float gleam=exp(-pow((d+.022)/.015,2.))*(.5+.5*sin(p.x*9.+seed));
+ flesh+=vec3(.18,.15,.035)*gleam;
+ outColor=vec4(mix(navy,flesh,edge*strength),1.);
+
 }`;
 function ball(){
   const data=[];
@@ -106,23 +133,6 @@ function ball(){
     vertex(i,j);vertex(i+1,j);vertex(i,j+1);vertex(i+1,j);vertex(i+1,j+1);vertex(i,j+1);
   }
   return data;
-}
-// A closed tube wall with a rolled lip. The open bore continues through the body.
-function pore(sides){
-  const vertices=[];
-  const profile=[[-1,.61],[-.83,.77],[-.48,.88],[0,.77],[.45,.82],[.86,1],[1,.97],[1.02,.79],[.82,.73],[.39,.60],[0,.52],[-.45,.61],[-.85,.56],[-1,.46],[-1,.61]];
-  function vertex(i,j){
-    const [z,r]=profile[j],angle=i*2*Math.PI/sides;
-    const before=profile[(j+profile.length-2)%(profile.length-1)],after=profile[(j+1)%(profile.length-1)];
-    const dz=after[0]-before[0],dr=after[1]-before[1],norm=Math.hypot(dz,dr)||1;
-    const x=Math.cos(angle),y=Math.sin(angle);
-    // Incline the mouth outward while keeping the foot attached to the adjacent segment.
-    vertices.push(x*r+.48*z,y*r,z,dz*x/norm,dz*y/norm,-dr/norm,i*54/sides,j*38/(profile.length-1));
-  }
-  for(let i=0;i<sides;i++)for(let j=0;j<profile.length-1;j++){
-    vertex(i,j);vertex(i+1,j);vertex(i,j+1);vertex(i+1,j);vertex(i+1,j+1);vertex(i,j+1);
-  }
-  return vertices;
 }
 function land(){
   const data=[],nx=256,ny=128;
@@ -146,7 +156,7 @@ export function volume(canvas){
   gl.linkProgram(program);
   if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
   gl.useProgram(program);
-  const u=Object.fromEntries(['camera','pixelScale','tilt','phase','shape','pixelRatio','strength','soil','frame','centerHeight'].map(k=>[k,gl.getUniformLocation(program,k)]));
+  const u=Object.fromEntries(['camera','pixelScale','tilt','phase','shape','pixelRatio','strength','simTime','soil','frame','centerHeight'].map(k=>[k,gl.getUniformLocation(program,k)]));
   const soil=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,soil);
   gl.texStorage2D(gl.TEXTURE_2D,1,gl.R32F,NX,NY);
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
@@ -164,15 +174,15 @@ export function volume(canvas){
   }
   const card=[];
   for(const [x,y] of [[-1,-1],[1,-1],[-1,1],[1,-1],[1,1],[-1,1]])card.push(x,y,0,0,0,1);
-  const tube=mesh(pore(32),true);
+
   const crowd=mesh(card),sphere=mesh(ball()),terrain=mesh(land()),palette=new Map();
   let buffer=new Float32Array(40000),used=0;
-  function add(x,y,z,a,b,c,hex,angle=0){
+  function add(x,y,z,a,b,c,hex,angle=0,seed=0,spread=0,form=0){
     let rgb=palette.get(hex);
-    if(!rgb){const n=parseInt(hex.slice(1),16);rgb=[(n>>16)/255,((n>>8)&255)/255,(n&255)/255];palette.set(hex,rgb);}
+    if(hex && !rgb){const n=parseInt(hex.slice(1),16);rgb=[(n>>16)/255,((n>>8)&255)/255,(n&255)/255];palette.set(hex,rgb);}
     if(used+10>buffer.length){const next=new Float32Array(buffer.length*2);next.set(buffer);buffer=next;}
     buffer[used++]=x;buffer[used++]=y;buffer[used++]=z;buffer[used++]=a;buffer[used++]=b;buffer[used++]=c;
-    buffer[used++]=rgb[0];buffer[used++]=rgb[1];buffer[used++]=rgb[2];buffer[used++]=angle;
+    buffer[used++]=rgb?rgb[0]:seed;buffer[used++]=rgb?rgb[1]:spread;buffer[used++]=rgb?rgb[2]:form;buffer[used++]=angle;
   }
   function flush(mesh,shape){
     if(!used)return;
@@ -187,7 +197,7 @@ export function volume(canvas){
     }
     gl.uniformMatrix3fv(u.frame,false,frame.flat());gl.uniform1f(u.centerHeight,centerHeight);
     gl.viewport(0,0,canvas.width,canvas.height);gl.enable(gl.DEPTH_TEST);
-    gl.uniform1f(u.pixelRatio,canvas.width/cw);gl.clearColor(.991,.991,.991,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.uniform1f(u.pixelRatio,canvas.width/cw);gl.uniform1f(u.simTime,w.time);gl.clearColor(.021,.038,.090,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.uniform2f(u.camera,cx,cy);gl.uniform2f(u.pixelScale,2*scale/cw,2*scale/ch);
     gl.uniform2f(u.tilt,cos,sin);gl.uniform1f(u.phase,phase);
     add(0,0,0,1,1,1,'#405544');flush(terrain,0);
@@ -215,34 +225,27 @@ export function volume(canvas){
     if(follow)gl.uniform1f(u.strength,.22);
     flush(sphere,2);
     gl.uniform1f(u.strength,1);
-    const detailed=[],bins=new Set();
+    const detailed=[];
+    function gel(b){
+      const size=bodySize(b),m=b.morph,g=b.spread;
+      const length=(4+m.segments.length*.72)*m.length*size*(1-.18*g);
+      const width=(2.8+3.4*g)*m.width*size;
+      const seed=((b.id*37+b.c.formOffset*11)%251)/251;
+      const form=Math.min(.99,(m.segments.length+m.fin+m.jaw)/15);
+      add(b.x,b.y,.85, length,width,.5,null,b.angle,seed,g,form);
+    }
     for(const b of w.bodies){
       if(!visible(b))continue;
-      const size=bodySize(b);
-      const dx=(b.x-cx)*scale,dy=(b.y-cy)*scale*cos;
-      const bin=Math.floor((dx+cw)/32)+Math.ceil(2*cw/32)*Math.floor((dy+ch)/32);
-      if(b===follow || (!follow && scale>7) || (!follow && scale*size>1.8 && Math.abs(dx)<200 && Math.abs(dy)<150 && !bins.has(bin))){
-        detailed.push(b);bins.add(bin);continue;
-      }
-      add(b.x,b.y,1.3*size,(2+b.morph.segments.length*.55)*b.morph.length*size,2*b.morph.width*size,1.6*size,b.root?'#c5da8e':b.morph.color,b.angle);
+      if(b===follow)continue;
+      if(scale*bodySize(b)>1.65)detailed.push(b);
+      else gel(b);
     }
-    if(follow)gl.uniform1f(u.strength,.12);
-    if(scale>7)flush(tube,4);else flush(crowd,3);
-    gl.uniform1f(u.strength,1);
-
-    const pores=[];
-    for(const b of detailed){
-      const co=Math.cos(b.angle),si=Math.sin(b.angle);
-      const put=(x,y,z,a,d,h,col,turn=0,isPore=false)=>{
-        const wx=b.x+x*co-y*si,wy=b.y+x*si+y*co;
-        if(isPore)pores.push([wx,wy,z,a,d,h,col,b.angle+turn]);else add(wx,wy,z,a,d,h,col,b.angle+turn);
-      };
-      const size=bodySize(b);
-
-      anatomy(b,w.time,scale,put);
+    if(follow)gl.uniform1f(u.strength,.36);
+    flush(crowd,3);
+    for(const b of detailed)gel(b);
+    flush(crowd,4);
+    if(follow){
+      gl.uniform1f(u.strength,1);gel(follow);flush(crowd,4);
     }
-    flush(sphere,1);
-    for(const item of pores)add(...item);
-    flush(tube,4);
   };
 }

@@ -21,7 +21,7 @@ function newBody(c, parent) {
   const genes=inherit(parent?.genes);
   const morph=morphology(c,parent?.morph);
   const home=parent?.home ?? c.homes[c.serial%c.homes.length];
-  const b={genes,morph,home,phase:random(0,6.28),parentId:parent?.id??null,stamina:1,resting:false,...nearby(home,random(3,24)), c, id:++c.serial, generation:parent?parent.generation+1:1,
+  const b={genes,morph,home,spread:.22,phase:random(0,6.28),parentId:parent?.id??null,stamina:1,resting:false,...nearby(home,random(3,24)), c, id:++c.serial, generation:parent?parent.generation+1:1,
     gene:genes.stride*(.75+.26*morph.length)/Math.sqrt(morph.size),
     role:parent && Math.random()<.78?parent.role:(Math.random()<.5?'runner':'digger'), age:0, lifespan:210*genes.longevity, cells:parent?30:10*Math.floor(random(3,7)), food:0, cargo:0, action:'Ищет грунт', angle:random(0,6.28), source:null, root:false};
   return b;
@@ -196,6 +196,8 @@ export function step(w,dt) {
   for(const b of cohort) {
     const dt=w.time-b.lastStep;
     b.lastStep=w.time;
+    const spreading=b.root || b.resting || w.time<b.attackUntil;
+    b.spread+=((spreading?1:.12)-b.spread)*(1-Math.exp(-dt*(spreading?2.8:.75)));
     const c=b.c;
     if(b.cells<=0)continue;
     if(b.lastPrey && w.time>b.nextBite)b.lastPrey=null;
