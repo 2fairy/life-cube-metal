@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>life_cube</title>
+<title>Жизнь в кубе</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { --bg:#0d0f14; --panel:#12151c; --fg:#c9d1d9; --dim:#8b949e; --line:#2a2f3a; }
@@ -80,47 +80,148 @@
   .gc-doc { color:var(--dim); font-size:11px; line-height:1.4; }
   .icon { width:18px; height:18px; flex:none; stroke:#2ec7b8; fill:none;
           stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  body {grid-template-columns:minmax(0,1fr) clamp(315px,29vw,420px)}
+  #side {padding:18px}
+  h1 {font-size:23px;margin:0 0 6px;color:#eff5f4}
+  .intro, small {line-height:1.5;color:#abb8c4}
+  .intro {margin:0 0 14px}
+  h3,.section {display:block;margin:20px 0 8px;color:#adccca;font-size:13px;font-weight:650;text-transform:none;letter-spacing:0}
+  details {margin:10px 0;border-top:1px solid var(--line);padding-top:8px}
+  summary {cursor:pointer;color:#bfccd5}
+  #btnSimStart:enabled {background:#74dfc9;color:#09241e}
+  button:disabled {opacity:.55}
+  #hud {white-space:pre-line;background:#10171de8;border-left:3px solid #74dfc9;padding:8px 12px;color:#e3efee;line-height:1.6;border-radius:4px}
+  @media(max-width:680px){body{grid-template-columns:1fr;grid-template-rows:40dvh minmax(0,1fr);height:100dvh}#side{border-left:0;border-top:1px solid var(--line)}}
+  body {display:flex;height:100dvh;padding-bottom:76px;background:#0d0f14}
+  #view {flex:1;min-width:0;min-height:0}
+  #side {width:clamp(320px,29vw,420px);flex:none}
+  #sceneName {position:absolute;left:18px;top:15px;font-size:18px;font-weight:650;pointer-events:none;color:#edf4f2}
+  #hud {left:18px;top:45px}
+  #dock {position:fixed;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:4px;padding:4px;border:1px solid var(--line);border-radius:14px;background:#151b23;z-index:3;max-width:98vw}
+  #dock button {border:0;background:transparent;display:grid;justify-items:center;gap:2px;min-width:70px;font-size:12px;border-radius:9px}
+  #dock button span {font:20px/1 system-ui;color:#91d9cb}
+  #dock button[aria-expanded=true] {background:#29483f;color:#fff}
+  .panelHead {display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+  .panelHead h2 {margin:0;font-size:19px}
+  #panelClose {font-size:20px;line-height:1}
+  @media(max-width:680px){body{flex-direction:column}#side{width:100%;max-height:44dvh}#dock button{min-width:0;padding:5px 8px}#sceneName{top:8px}#hud{top:35px}}
 </style>
 </head>
 <body>
 <div id="view">
   <canvas id="gl"></canvas>
-  <div id="hud"></div>
+  <div id="sceneName">Жизнь в кубе</div><div id="hud"></div>
 </div>
-<div id="side">
-  <h3>Симуляция</h3>
+<nav id="dock" aria-label="Панели мира"><button data-panel="sim" aria-controls="page-sim" aria-expanded="false"><span aria-hidden="true">▷</span>Симуляция</button><button data-panel="camera" aria-controls="page-camera" aria-expanded="false"><span aria-hidden="true">◇</span>Обзор</button><button data-panel="life" aria-controls="page-life" aria-expanded="false"><span aria-hidden="true">▥</span>Виды</button><button data-panel="world" aria-controls="page-world" aria-expanded="false"><span aria-hidden="true">≋</span>Среда</button><button data-panel="audio" aria-controls="page-audio" aria-expanded="false"><span aria-hidden="true">♫</span>Звук</button></nav><aside id="side" hidden aria-labelledby="panelTitle"><header class="panelHead"><h2 id="panelTitle"></h2><button id="panelClose" aria-label="Закрыть панель">×</button></header><section id="page-sim" hidden>
+  <p class="intro">Это модель мира из клеток. На каждом шаге правила выбранной модели определяют, какие клетки появятся, изменятся или исчезнут.</p>
   <div class="row">
     <button id="btnSimStart">Запустить</button>
     <button id="btnSimStop">Остановить</button>
     <span class="muted" id="simState">…</span>
   </div>
-  <div class="row muted" id="simHint">Пока симуляция остановлена, мир не создан и видеокарта свободна.
-    Симуляция всегда одна: все вкладки смотрят на неё же.</div>
+  <div class="row muted" id="simHint">«Запустить» создаёт мир. Чтобы рассмотреть его или пройти одно поколение вручную, нажмите «Пауза».</div>
 
-  <h3>Движок</h3>
+  <label class="section" for="engineSel">Правила мира</label>
   <div class="row"><select id="engineSel"></select></div>
   <div class="row muted" id="engineSummary"></div>
   <div class="row">
-    <button id="btnRestart">Перезапуск</button>
+    <button id="btnRestart">Новый мир</button>
     <button id="btnRandom">Случайные параметры</button>
     <button id="btnRandomRestart">Случайные + перезапуск</button>
   </div>
 
-  <h3>Время</h3>
+  <h3>Ход симуляции</h3>
   <div class="row">
     <button id="btnPause">Пауза</button>
-    <button id="btnStep">Шаг</button>
-    <button id="btnReset">Сброс</button>
+    <button id="btnStep">На один шаг</button>
+    <button id="btnReset">Повторить по числам</button>
   </div>
   <div class="row"><span class="muted">Скорость</span> <span id="rateLbl"></span></div>
   <input id="rate" type="range" min="-1" max="3" step="0.02" value="1">
-  <div class="row muted">мир <input id="seedWorld" type="number" value="0"> мут. <input id="seedMut" type="number" value="0"></div>
-  <canvas id="pops"></canvas>
-
-  <h3>Звук</h3>
+  <details><summary>Начальные числа генератора</summary><label>Для мира <input id="seedWorld" type="number" value="0"></label> <label>Для мутаций <input id="seedMut" type="number" value="0"></label></details>
+  <h3>Численность видов</h3>
+  <canvas id="pops" aria-label="Изменение числа клеток каждого вида со временем"></canvas>
+  <small>Каждая линия — один вид. Чем выше линия, тем больше у него клеток. Справа — последний кадр.</small></section><section id="page-camera" hidden><h3>Как рассмотреть куб</h3><small>Потяните мышью, чтобы повернуть куб. Колесо меняет масштаб.</small>
   <div class="row">
+    <button data-proj="persp" class="on">Перспектива</button>
+    <button data-proj="ortho">Ортографика</button>
+  </div>
+  <div class="row">
+    <button data-view="iso">Под углом</button><button data-view="top">Сверху</button>
+    <button data-view="front">Спереди</button><button data-view="side">Сбоку</button>
+  </div>
+  <div class="row"><span class="muted">Показать слои до высоты</span> <span id="clipLbl"></span></div>
+  <input id="clipZ" type="range" min="0" max="1" step="1" value="1">
+  <div class="row"><span class="muted">Толщина среза по y</span> <span id="slabLbl">всё</span></div>
+  <input id="slab" type="range" min="0" max="1" step="1" value="0">
+
+  <h3>Что видно в кубе</h3>
+  <div class="row" id="speciesBox"></div>
+  <div class="row">
+    <span class="muted">Цвет:</span>
+    <button data-color="species" class="on">по виду</button>
+    <button data-color="organism">по организму</button>
+  </div>
+  <div class="row"><span class="muted">Мин. размер организма</span> <span id="minSizeLbl">1</span></div>
+  <input id="minSize" type="range" min="0" max="4" step="0.05" value="0">
+  <div class="row">
+    <label class="sp"><input type="checkbox" id="ghost" checked> отфильтрованное — призраком</label>
+  </div>
+  <div class="row">
+    <label class="sp"><input type="checkbox" id="showStone" checked> камень</label>
+    <label class="sp"><input type="checkbox" id="showSoil" checked> почва</label>
+    <label class="sp"><input type="checkbox" id="showWater" checked> вода</label>
+  </div></section><section id="page-life" hidden><h3>Виды <span id="speciesCount" class="muted"></span></h3>
+  <table id="speciesTbl"><thead><tr><th>вид</th><th>клеток</th><th>организмов</th><th>биомасса</th></tr></thead><tbody></tbody></table>
+
+  <h3>Организмы <span id="compCount" class="muted"></span></h3>
+  <div class="row"><button id="btnClearSel">снять выделение</button></div>
+  <table id="comps"><thead><tr><th>id</th><th>вид</th><th>клеток</th><th>z</th><th>с пок.</th></tr></thead><tbody></tbody></table></section><section id="page-world" hidden>  <h3>Геном</h3>
+  <div class="row"><button id="btnLab">Лаборатория генома…</button><span class="muted">клавиша G</span></div>
+  <div class="row muted" id="geneHint">Геном применяется на лету, мир не пересоздаётся.</div>
+
+  <h3>Кем заселять</h3>
+  <div class="row muted" id="startHint">Отметь виды, с которых начинается мир. Остальное должно появиться само.</div>
+  <div id="starters"></div>
+  <div class="row"><button id="btnApplyStart">Заселить заново</button></div>
+  <div class="gene"><span><input type="checkbox" id="reseedOn"> повторный засев</span></div>
+  <div id="reseedBox" style="display:none">
+    <div class="gene"><span><input type="checkbox" id="reseedExt" checked> только при вымирании</span></div>
+    <div class="gene"><span>не чаще, поколений</span><b id="rv_every">200</b>
+      <input type="range" id="reseedEvery" min="10" max="2000" step="10" value="200"></div>
+    <div class="gene"><span>клеток за раз</span><b id="rv_count">200</b>
+      <input type="range" id="reseedCount" min="10" max="2000" step="10" value="200"></div>
+  </div>
+
+  <h3>Мир и засев</h3>
+  <div id="world"></div>
+  <div class="row">
+    <button id="btnApplyWorld">Пересоздать мир</button>
+    <button id="btnRandomSeed">Случайный сид</button>
+  </div>
+  <div class="row"><button id="btnExport">Скопировать пресет</button> <button id="btnImport">Вставить пресет</button></div>
+
+  <div id="mutBox">
+  <h3>Мутация</h3>
+  <div class="row muted">Новая жизнь приходит сбоем размножения: растение может дать травоядное, травоядное — хищника, трава — дерево. Шанс растёт, когда вид переполнил свою нишу, и умножается, когда соседняя ниша пуста. Обе ручки крутятся сразу, без пересоздания мира.</div>
+  <div class="row"><span class="muted">шанс мутации при делении</span> <b id="mutRateLbl">0.0015</b></div>
+  <input id="mutRate" type="range" min="0" max="0.02" step="0.0005" value="0.0015">
+  <div class="row"><span class="muted">во сколько раз чаще в пустой нише</span> <b id="mutRescLbl">10</b></div>
+  <input id="mutResc" type="range" min="1" max="200" step="1" value="10">
+  </div>
+
+  <div id="rainBox">
+  <h3>Дождь</h3>
+  <div class="row muted">Влажность подложки сохнет каждое поколение — без дождя водолюбы (например мох) со временем усыхают. Крутится сразу, без пересоздания мира.</div>
+  <div class="row"><span class="muted">интенсивность дождя</span> <b id="rainLbl">0.05</b></div>
+  <input id="rainRate" type="range" min="0" max="0.15" step="0.001" value="0.05">
+  </div>
+
+</section><section id="page-audio" hidden>  <h3>Звук</h3>
+  <div class="row">
+    <label class="sp"><input type="checkbox" checked id="forestMusic"> Музыка «Травинок»</label>
     <button id="btnAudio">Включить звук</button>
-    <span class="muted" id="audioState">выкл</span>
+    <span class="muted" id="audioState">выкл</span><small id="forestHint">У каждого мира своя мелодия. Когда клеток становится больше, тембр светлеет.</small>
   </div>
   <div class="row"><span class="muted">Громкость</span> <span id="volLbl">0.5</span></div>
   <input id="vol" type="range" min="0" max="1" step="0.01" value="0.5">
@@ -191,87 +292,8 @@
     лад <select id="quantScale"></select></div>
   <canvas id="waterfall" title="спектр-водопад: 64 полосы куба снизу вверх, время слева направо"></canvas>
 
-  <h3>Геном</h3>
-  <div class="row"><button id="btnLab">Лаборатория генома…</button><span class="muted">клавиша G</span></div>
-  <div class="row muted" id="geneHint">Геном применяется на лету, мир не пересоздаётся.</div>
-
-  <h3>Кем заселять</h3>
-  <div class="row muted" id="startHint">Отметь виды, с которых начинается мир. Остальное должно появиться само.</div>
-  <div id="starters"></div>
-  <div class="row"><button id="btnApplyStart">Заселить заново</button></div>
-  <div class="gene"><span><input type="checkbox" id="reseedOn"> повторный засев</span></div>
-  <div id="reseedBox" style="display:none">
-    <div class="gene"><span><input type="checkbox" id="reseedExt" checked> только при вымирании</span></div>
-    <div class="gene"><span>не чаще, поколений</span><b id="rv_every">200</b>
-      <input type="range" id="reseedEvery" min="10" max="2000" step="10" value="200"></div>
-    <div class="gene"><span>клеток за раз</span><b id="rv_count">200</b>
-      <input type="range" id="reseedCount" min="10" max="2000" step="10" value="200"></div>
-  </div>
-
-  <h3>Мир и засев</h3>
-  <div id="world"></div>
-  <div class="row">
-    <button id="btnApplyWorld">Пересоздать мир</button>
-    <button id="btnRandomSeed">Случайный сид</button>
-  </div>
-  <div class="row"><button id="btnExport">Скопировать пресет</button> <button id="btnImport">Вставить пресет</button></div>
-
-  <div id="mutBox">
-  <h3>Мутация</h3>
-  <div class="row muted">Новая жизнь приходит сбоем размножения: растение может дать травоядное, травоядное — хищника, трава — дерево. Шанс растёт, когда вид переполнил свою нишу, и умножается, когда соседняя ниша пуста. Обе ручки крутятся сразу, без пересоздания мира.</div>
-  <div class="row"><span class="muted">шанс мутации при делении</span> <b id="mutRateLbl">0.0015</b></div>
-  <input id="mutRate" type="range" min="0" max="0.02" step="0.0005" value="0.0015">
-  <div class="row"><span class="muted">во сколько раз чаще в пустой нише</span> <b id="mutRescLbl">10</b></div>
-  <input id="mutResc" type="range" min="1" max="200" step="1" value="10">
-  </div>
-
-  <div id="rainBox">
-  <h3>Дождь</h3>
-  <div class="row muted">Влажность подложки сохнет каждое поколение — без дождя водолюбы (например мох) со временем усыхают. Крутится сразу, без пересоздания мира.</div>
-  <div class="row"><span class="muted">интенсивность дождя</span> <b id="rainLbl">0.05</b></div>
-  <input id="rainRate" type="range" min="0" max="0.15" step="0.001" value="0.05">
-  </div>
-
-  <h3>Проекция</h3>
-  <div class="row">
-    <button data-proj="persp" class="on">Перспектива</button>
-    <button data-proj="ortho">Ортографика</button>
-  </div>
-  <div class="row">
-    <button data-view="iso">Изо</button><button data-view="top">Сверху</button>
-    <button data-view="front">Спереди</button><button data-view="side">Сбоку</button>
-  </div>
-  <div class="row"><span class="muted">Срез по высоте (z ≤)</span> <span id="clipLbl"></span></div>
-  <input id="clipZ" type="range" min="0" max="1" step="1" value="1">
-  <div class="row"><span class="muted">Толщина среза по y</span> <span id="slabLbl">всё</span></div>
-  <input id="slab" type="range" min="0" max="1" step="1" value="0">
-
-  <h3>Фильтр</h3>
-  <div class="row" id="speciesBox"></div>
-  <div class="row">
-    <span class="muted">Цвет:</span>
-    <button data-color="species" class="on">по виду</button>
-    <button data-color="organism">по организму</button>
-  </div>
-  <div class="row"><span class="muted">Мин. размер организма</span> <span id="minSizeLbl">1</span></div>
-  <input id="minSize" type="range" min="0" max="4" step="0.05" value="0">
-  <div class="row">
-    <label class="sp"><input type="checkbox" id="ghost" checked> отфильтрованное — призраком</label>
-  </div>
-  <div class="row">
-    <label class="sp"><input type="checkbox" id="showStone" checked> камень</label>
-    <label class="sp"><input type="checkbox" id="showSoil" checked> почва</label>
-    <label class="sp"><input type="checkbox" id="showWater" checked> вода</label>
-  </div>
-
-  <h3>Виды <span id="speciesCount" class="muted"></span></h3>
-  <table id="speciesTbl"><thead><tr><th>вид</th><th>клеток</th><th>организмов</th><th>биомасса</th></tr></thead><tbody></tbody></table>
-
-  <h3>Организмы <span id="compCount" class="muted"></span></h3>
-  <div class="row"><button id="btnClearSel">снять выделение</button></div>
-  <table id="comps"><thead><tr><th>id</th><th>вид</th><th>клеток</th><th>z</th><th>с пок.</th></tr></thead><tbody></tbody></table>
-  <p id="status"></p>
-</div>
+</section>  <p id="status"></p>
+</aside>
 
 <div id="lab" hidden>
   <div class="lab-box">
@@ -464,10 +486,11 @@ function viewProj(){
   const dir=[cp*Math.cos(S.yaw), cp*Math.sin(S.yaw), spch];
   const up = S.pitch > 1.55 ? [Math.cos(S.yaw+Math.PI),Math.sin(S.yaw+Math.PI),0] : [0,0,1];
   const tgt=[S.target[0]+S.pan[0], S.target[1]+S.pan[1], S.target[2]];
-  const eye=[tgt[0]+dir[0]*S.dist, tgt[1]+dir[1]*S.dist, tgt[2]+dir[2]*S.dist];
+  const distance = S.dist / Math.min(1, asp);
+  const eye=[tgt[0]+dir[0]*distance, tgt[1]+dir[1]*distance, tgt[2]+dir[2]*distance];
   const V=lookAt(eye,tgt,up);
-  const P = S.proj==='persp' ? persp(0.9, asp, 0.5, S.dist*6+S.n*4)
-                             : ortho(S.dist*0.9*asp, S.dist*0.9, -S.n*4, S.dist*6+S.n*4);
+  const P = S.proj==='persp' ? persp(0.9, asp, 0.5, distance*6+S.n*4)
+                             : ortho(distance*0.9*asp, distance*0.9, -S.n*4, S.dist*6+S.n*4);
   return mat4mul(P,V);
 }
 function setView(name){
@@ -480,6 +503,31 @@ function setView(name){
 
 // ------------------------------------------------------------------ рендер
 let dirty = true;
+const panelButtons = [...document.querySelectorAll('#dock [data-panel]')];
+function showPanel(key){
+  const active = panelButtons.find(button => button.dataset.panel === key);
+  for (const button of panelButtons){
+    const open = button === active;
+    button.setAttribute('aria-expanded', String(open));
+    $(button.getAttribute('aria-controls')).hidden = !open;
+  }
+  $('side').hidden = !active;
+  if (active){
+    $('panelTitle').textContent = active.lastChild.textContent;
+    $('side').scrollTop = 0;
+  }
+  dirty = true;
+  if (key === 'sim') drawPops();
+}
+function closePanel(){
+  const active = panelButtons.find(button => button.getAttribute('aria-expanded') === 'true');
+  showPanel(null);
+  active?.focus();
+}
+for (const button of panelButtons) button.onclick = () =>
+  showPanel(button.getAttribute('aria-expanded') === 'true' ? null : button.dataset.panel);
+$('panelClose').onclick = closePanel;
+new ResizeObserver(() => { dirty = true; }).observe(canvas);
 function resize(){ const r=canvas.getBoundingClientRect(); const dpr=Math.min(2, devicePixelRatio||1);
   const w=Math.round(r.width*dpr), h=Math.round(r.height*dpr);
   if (canvas.width!==w||canvas.height!==h){ canvas.width=w; canvas.height=h; gl.viewport(0,0,w,h); dirty=true; } }
@@ -507,17 +555,16 @@ function draw(){
     }
   }
   S.frames++;
-  const extra = (S.stride>1?`   показана 1/${S.stride} клеток`:'') + (S.componentsOn===false?'   организмы не считаются (большой мир)':'');
-  // остановленная симуляция: на экране остаётся последний кадр, но цифры в
-  // HUD уже ни к чему не относятся — мира на сервере нет
   if (!S.simRunning){
-    $('hud').textContent = 'СИМУЛЯЦИЯ ОСТАНОВЛЕНА — нажми «Запустить»' +
-      (S.gen ? `\nпоследний кадр: поколение ${S.gen}, живых ${S.k}` : '');
+    $('hud').textContent = S.gen ? 'Мир остановлен · последний кадр' : 'Откройте «Симуляция» и нажмите «Запустить»';
     return;
   }
-  $('hud').textContent = `поколение ${S.gen}   живых ${S.k}${S.stride>1?'×'+S.stride:''}   ${S.paused?'ПАУЗА':(S.measured.toFixed(1)+' пок/с')}   кадр ${S.snapshotMs||0} мс` +
-    `${S.biomass ? '   биомасса '+Math.round(S.biomass.reduce((a,b)=>a+b,0)).toLocaleString('ru') : ''}` +
-    `\nвиды ${S.nsp>10 ? (S.pops.filter(p=>p>0).length+' живых, крупнейшие '+S.pops.map((p,i)=>[p,i+1]).filter(x=>x[0]>0).sort((a,b)=>b[0]-a[0]).slice(0,6).map(x=>'#'+x[1]+':'+x[0]).join(' ')) : S.pops.join(' / ')}   организмов ${S.comps.length}${S.selected?'   выделен #'+S.selected:''}${extra}`;
+  const total = S.pops.reduce((sum, count) => sum + count, 0);
+  const living = S.pops.filter(count => count > 0).length;
+  $('hud').textContent = (S.paused ? 'На паузе' : 'Мир меняется') + '  ·  Поколение ' + S.gen.toLocaleString('ru') +
+    '\nЖивых клеток: ' + total.toLocaleString('ru') + '  ·  Видов: ' + living +
+    (S.selected ? '  ·  Выделен организм №' + S.selected : '');
+
 }
 function loop(){ if (dirty){ dirty=false; draw(); } requestAnimationFrame(loop); }
 requestAnimationFrame(loop);
@@ -576,7 +623,7 @@ function renderSpeciesTable(){ const tb=$('speciesTbl').querySelector('tbody'); 
                  `<td>${p}</td><td>${num(org)}</td><td>${num(bm)}</td>`;
     tr.onclick=()=>{ const only = S.speciesMask.some((v,i)=>v===0); S.speciesMask = new Array(256).fill(only&&S.speciesMask[s-1]?1:0); S.speciesMask[s-1]=1; buildSpeciesBox(); dirty=true; };
     tb.appendChild(tr); } }
-function drawPops(){ const c=$('pops'); const w=c.width=c.clientWidth*2, h=c.height=140; const g=c.getContext('2d'); g.clearRect(0,0,w,h);
+function drawPops(){ if ($('page-sim').hidden) return; const c=$('pops'); const w=c.width=c.clientWidth*2, h=c.height=140; const g=c.getContext('2d'); g.clearRect(0,0,w,h);
   const H=S.hist; if(H.length<2) return; let mx=1; for(const r of H) for(const v of r) mx=Math.max(mx,v);
   for(let s=0;s<S.nsp;s++){ if (!H.some(r=>r[s]>0)) continue; g.strokeStyle=`rgb(${(COL[s+1]||[1,1,1]).map(v=>Math.round(v*255))})`; g.lineWidth=2; g.beginPath();
     H.forEach((r,i)=>{ const x=i/(H.length-1)*w, y=h-4-(r[s]/mx)*(h-8); i?g.lineTo(x,y):g.moveTo(x,y); }); g.stroke(); } }
@@ -623,13 +670,14 @@ function applyFrame(buf){
   if (hdr.engines) S.engines = hdr.engines;
   if (hdr.config) applyConfig(hdr.config);
   renderSpeciesTable();
-  if (S.n!==hdr.n || firstFrame){ S.n=hdr.n; S.target=[S.n/2,S.n/2,S.n/6]; S.dist=S.n*1.9; S.clipZ=S.n;
+  if (S.n!==hdr.n || firstFrame){ S.n=hdr.n; S.target=[S.n/2,S.n/2,S.n/6]; S.dist=S.n*1.65; S.clipZ=S.n;
     $('clipZ').max=S.n; $('clipZ').value=S.n; $('clipLbl').textContent=S.n; $('slab').max=S.n;
     if (firstFrame){ $('rate').value=Math.log10(Math.max(0.1,S.rate||10)); $('rateLbl').textContent=(S.rate||0).toFixed(1)+' пок/с'; }
     firstFrame=false; }
   $('btnPause').textContent = S.paused ? 'Продолжить' : 'Пауза'; $('btnPause').classList.toggle('on', S.paused);
   rebuildInstances(); renderTable(); drawPops(); dirty=true;
   labTick();
+  syncForest();
   S.sound = hdr.sound; Audio.apply(hdr.sound); WF.push(hdr.sound);
   try { Audio.Org.onFrame(); } catch (err) { console.error('org', err); }
   if (Audio.Org.on) $('orgStat').textContent = `голосов ${Audio.Org.stats.active}, зёрен ${Audio.Org.stats.played}, таблиц ${Audio.Org.tables.size}`;
@@ -655,8 +703,9 @@ function connect(){
 // а не хранится в каждом клиенте отдельно
 function applySim(s){
   S.simRunning = !!s.running;
-  $('btnSimStart').classList.toggle('on', S.simRunning);
-  $('btnSimStop').classList.toggle('on', !S.simRunning);
+  syncForest();
+  $('btnSimStart').classList.remove('on');
+  $('btnSimStop').classList.remove('on');
   $('btnSimStart').disabled = S.simRunning;
   $('btnSimStop').disabled = !S.simRunning;
   $('simState').textContent = S.simRunning
@@ -665,7 +714,7 @@ function applySim(s){
   if (!S.simRunning){ $('hud').textContent = 'симуляция остановлена — нажми «Запустить»'; }
   dirty = true;
 }
-$('btnSimStart').onclick = ()=>{ $('status').textContent='запускаю симуляцию…'; send({cmd:'sim_start'}); };
+$('btnSimStart').onclick = ()=>{ $('status').textContent='запускаю симуляцию…'; send({cmd:'world', value:freshSeeds()}); send({cmd:'sim_start'}); };
 $('btnSimStop').onclick  = ()=>{ $('status').textContent='останавливаю симуляцию…'; send({cmd:'sim_stop'}); };
 if (location.protocol!=='file:') connect();
 
@@ -817,6 +866,7 @@ $('labShare').oninput=e=>{ $('labShareV').textContent=Math.round(e.target.value*
 window.addEventListener('keydown', e=>{
   // Escape закрывает окно откуда угодно — в том числе из поля поиска, где
   // курсор оказывается чаще всего
+  if (e.key==='Escape' && $('lab').hidden){ closePanel(); return; }
   if (e.key==='Escape'){ labOpen(false); if (e.target.blur) e.target.blur(); return; }
   if (e.target.tagName==='INPUT'||e.target.tagName==='SELECT'||e.target.isContentEditable) return;
   if (e.key==='g'||e.key==='G'||e.key==='п'||e.key==='П') labOpen();
@@ -921,6 +971,8 @@ function applyConfig(cfg){
   CFG.edited=JSON.parse(JSON.stringify(cfg.genomes));
   CFG.ids = cfg.ids || null;
   CFG.world=Object.assign({}, cfg.world);
+  if (cfg.world.seed_world !== undefined) $('seedWorld').value = cfg.world.seed_world;
+  if (cfg.world.seed_mut !== undefined) $('seedMut').value = cfg.world.seed_mut;
   S.speciesTotal = cfg.species_total || 0;
   if (!cfg.ids){ S.names=cfg.names; S.nsp=cfg.names.length;
     cfg.colors.forEach((hex,i)=>{ COL[i+1]=[1,3,5].map(k=>parseInt(hex.slice(k,k+2),16)/255); }); uploadPalette(); buildSpeciesBox(); }
@@ -931,7 +983,14 @@ function fillEngineSelect(){ const sel=$('engineSel'); if (!S.engines) return;
   if (sel.options.length !== S.engines.length){ sel.innerHTML=''; for (const e of S.engines){ const o=document.createElement('option'); o.value=e.name; o.textContent=e.title; sel.appendChild(o); } }
   sel.value = CFG.data.engine; const e=S.engines.find(x=>x.name===CFG.data.engine); $('engineSummary').textContent = e?e.summary:''; }
 $('engineSel').onchange = e=>{ $('status').textContent='переключаю движок…'; send({cmd:'engine', value:e.target.value, n: CFG.world.n||S.n}); };
-$('btnRestart').onclick = ()=>send({cmd:'restart'});
+function freshSeeds(){
+  const numbers = crypto.getRandomValues(new Uint32Array(2));
+  return {seed_world:numbers[0] >>> 1, seed_mut:numbers[1] >>> 1};
+}
+$('btnRestart').onclick = ()=> {
+  if (S.simRunning) send({cmd:'world',value:freshSeeds(),reseed:true});
+  else $('btnSimStart').click();
+};
 $('btnRandom').onclick = ()=>{ // случайные гены без перезапуска: применяем как правку
   if (!CFG.data) return; const f=CFG.data.fields;
   // список неприкосновенных генов держит ДВИЖОК: клиент не знает, что для
@@ -2201,7 +2260,55 @@ registerProcessor('org-grains', OrgGrains);`,
     $('audioState').textContent = this.on ? `вкл, ${this.ctx.sampleRate} Гц` : 'выкл';
   },
 };
-$('btnAudio').onclick = ()=>Audio.toggle();
+// The score and stereo instrument are shared with the Travinki music studio.
+const forest = {module:null, node:null, settings:null, key:null, failed:false};
+async function syncForest(){
+  const enabled = Audio.on && S.simRunning && $('forestMusic').checked;
+  if (!enabled){
+    if (forest.node){
+      forest.node.port.postMessage({stop:true});
+      forest.node.disconnect();
+      forest.node = null;
+    }
+    forest.key = null;
+    return;
+  }
+  if (forest.failed || !CFG.world) return;
+  try {
+    forest.module ??= Audio.ctx.audioWorklet.addModule('/static/cosmic-processor.js');
+    await forest.module;
+    if (!Audio.on || !S.simRunning || !$('forestMusic').checked) return;
+    const world = CFG.world.seed_world ?? 0;
+    const life = CFG.world.seed_mut ?? 0;
+    const key = world + '/' + life;
+    const cells = S.pops.reduce((a,b)=>a+b,0);
+    const brightness = Math.min(94, 24 + Math.round(7*Math.log2(1+cells/8)));
+    if (key !== forest.key){
+      forest.key = key;
+      forest.settings = {mode:Math.abs(world)%10, seed:1+Math.abs(life)%999999,
+        seconds:60, density:52, motion:42+Math.abs(world)%35, brightness, noise:18, after:1};
+    } else if (forest.settings.brightness === brightness && forest.node) return;
+    forest.settings.brightness = brightness;
+    const settings = {cosmic:forest.settings};
+    if (!forest.node){
+      const node = new AudioWorkletNode(Audio.ctx,'cosmic-field',{
+        numberOfInputs:0,outputChannelCount:[2],processorOptions:{settings}});
+      node.connect(Audio.master);
+      forest.node = node;
+      node.port.onmessage = ({data})=>{
+        if (!data.cycle || node !== forest.node) return;
+        forest.settings.seed = 1 + (forest.settings.seed+42)%999999;
+        node.port.postMessage({settings:{cosmic:forest.settings},transition:true});
+      };
+    } else forest.node.port.postMessage({settings});
+  } catch(error){
+    forest.failed=true;
+    $('forestHint').textContent='Музыкальный слой недоступен. Остальные звуки мира работают.';
+    console.warn(error);
+  }
+}
+$('forestMusic').onchange = ()=>{forest.failed=false; if (!forest.node) forest.module=null; syncForest();};
+$('btnAudio').onclick = ()=>{ Audio.toggle(); syncForest(); };
 $('vol').oninput = e=>{ $('volLbl').textContent=e.target.value; if(Audio.master) Audio.master.gain.setTargetAtTime(+e.target.value, Audio.ctx.currentTime, 0.05); };
 $('baseHz').oninput = e=>{ S.autoHz=false; $('autoHz').checked=false; $('hzLbl').textContent=e.target.value+' Гц'; Audio.setBase(+e.target.value); };
 function sendHzScale(){

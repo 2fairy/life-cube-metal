@@ -9,6 +9,7 @@
 
 import argparse
 import sys
+import secrets
 
 from .config import Config
 from .sim import run, save_state
@@ -28,6 +29,11 @@ def build_parser():
         description="3D клеточный автомат с экологией: камень, свет, вода, виды")
     sub = p.add_subparsers(dest="mode")
 
+    m = sub.add_parser("metal", help="нативная эволюция колоний на GPU Mac")
+    m.add_argument("--count", type=int, default=32768)
+    m.add_argument("--seed", type=int)
+    m.add_argument("--benchmark", type=int, default=0, metavar="GENERATIONS")
+
     r = sub.add_parser("run", help="прогон с картинкой в конце")
     _common(r)
     r.add_argument("--gens", type=int, default=200, help="число поколений")
@@ -42,6 +48,7 @@ def build_parser():
 
     s = sub.add_parser("serve", help="веб-просмотр: http://host:port/")
     _common(s)
+    s.set_defaults(seed_world=None, seed_mut=None)
     s.add_argument("--engine", default="slope",
                    help="движок: slope | ecology | lichen | terra")
     s.add_argument("--host", default="0.0.0.0")
@@ -88,9 +95,17 @@ def run_cli(argv=None):
         argv = ["run"] + argv
     a = build_parser().parse_args(argv)
 
+    if a.mode == "metal":
+        from .metal import launch
+        return launch(a.count, a.seed, a.benchmark)
+
     if a.mode == "serve":
         from .viewers.web import serve
         from .engines import get_rules
+        if a.seed_world is None:
+            a.seed_world = secrets.randbits(31)
+        if a.seed_mut is None:
+            a.seed_mut = secrets.randbits(31)
         cfg = _cfg(a) if a.engine == "ecology" else get_rules(a.engine).Config(
             n=a.n, seed_world=a.seed_world, seed_mut=a.seed_mut)
         serve(cfg, rules=a.engine, use_gpu=a.gpu, host=a.host, port=a.port, rate=a.rate,

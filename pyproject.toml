@@ -28,3 +28,5 @@ testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 "life_cube.viewers.web" = ["static/*"]
+
+"life_cube.metal" = ["*.swift", "*.metal"]
