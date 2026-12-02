@@ -205,3 +205,5 @@ export function updateWallJunctions(w,net,rooted,wet,clear,elapsed,sources){
   }
   net.wallContacts=next;net.wallJunctions=live;net.junctionScars=nextScars;
 }
+
+export {closest as closestWallSegments};

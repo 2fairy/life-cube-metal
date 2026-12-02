@@ -1,7 +1,11 @@
 import {prepareWaterView} from './water-view.js';
-import {step} from './world.js?v=fronts-2';
+import {step} from './world.js?v=canopy-1';
 
 let world, seen, running=false, horizon, lastProgress, needWater=false, awaitingJunction=false;
+function reachedStructure(kind){
+  if(!kind)return false;
+  return kind==='membrane'?world.livingNetwork?.junctionMembranes?.length:world.livingNetwork?.wallJunctions?.length;
+}
 function postSnapshot(message){
   const water=needWater&&world.particles?prepareWaterView(world):null;
   const transfer=water?[water.vertices.buffer,water.faces.buffer,water.streams.buffer,water.poreXYZ.buffer,water.poreCarrier.buffer]:[];
@@ -18,7 +22,7 @@ function advance(){
   const start=performance.now();
   do{
     step(world,.125);
-    if(awaitingJunction&&world.livingNetwork?.wallJunctions?.length){finish('junction');return;}
+    if(reachedStructure(awaitingJunction)){finish('junction');return;}
     const latest=world.events.at(-1);
     if(latest && latest.id>seen){
       const event=world.events.find(e=>e.id>seen && e.significant);
@@ -42,13 +46,13 @@ self.onmessage=({data})=>{
     const began=performance.now();let ticks=0;
     do{
       step(world,.125);ticks++;
-      if(data.awaitingJunction&&world.livingNetwork?.wallJunctions?.length)break;
+      if(reachedStructure(data.awaitingJunction))break;
     }while(ticks<data.ticks && performance.now()-began<(data.budget??120));
     postSnapshot({kind:'clock',ticks});
     return;
   }
   if('watchJunction' in data){awaitingJunction=data.watchJunction;return;}
   if(data.pause){if(running)finish('pause');return;}
-  needWater=!!data.needWater;awaitingJunction=!!data.awaitingJunction;world=data.world;running=true;seen=world.events.at(-1)?.id??0;
+  needWater=!!data.needWater;awaitingJunction=data.awaitingJunction;world=data.world;running=true;seen=world.events.at(-1)?.id??0;
   horizon=world.time+100*world.orbit.year;lastProgress=performance.now();advance();
 };

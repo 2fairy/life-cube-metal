@@ -1,5 +1,5 @@
 import {advanceColonyGel} from './colony-gel.js';
-import {advanceLivingNetwork} from './living-network.js?v=fronts-2';
+import {advanceLivingNetwork} from './living-network.js?v=canopy-1';
 import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact,rootExchangeSite} from './particle-world.js?v=cycles-1';
 import {points,neighbors,size,cell,area,dot} from './surface.js?v=geodesic2';
 import {bodyParts,cellRadius,attachCell,solveContacts} from './body.js';
@@ -325,6 +325,7 @@ function updateSun(w){
   const longitude=Math.atan2(Math.cos(tilt)*Math.sin(orbitAngle),Math.cos(orbitAngle))-w.time*TAU/spin;
   w.orbit={ox,oy,distance,flux:1/(distance*distance),year,spin,tilt,e};
   const sx=b*Math.sin(longitude),sz=b*Math.cos(longitude);
+  w.sunDirection=[sx,a,sz];
   const elapsed=w.lastClimate===undefined?0:w.time-w.lastClimate;
   const wind=w.phase+w.time*.012,wx=Math.cos(wind),wz=Math.sin(wind);
   const landLag=1-Math.exp(-elapsed/19),seaLag=1-Math.exp(-elapsed/84);
@@ -567,7 +568,7 @@ export function step(w,dt){
     if(b.type==='plant'){
       const k=feedingSite(w,b),p=w.particles,support=b.supportGrain??b.root;
       b.age+=dt;b.lifetime+=dt;
-      const lightAtRoot=rootLight(w,k);
+      const lightAtRoot=rootLight(w,k)*(b.tissueLight??1);
       const activity=p?.starterSites?clamp(lightAtRoot*3,0,1):1;
       b.metabolicAge=(b.metabolicAge??b.lifetime-dt)+dt*(.24+.76*activity);
       recordHabitat(w,b,k);

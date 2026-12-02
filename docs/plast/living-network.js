@@ -1,8 +1,10 @@
+import {canopyTransmission} from './tissue-light.js';
 // Living mineralizing tissue. Grain-bound food steers growth. The sole mass
 // source is the producer's energy pool after root assimilation (nutrition.js).
 import {bodyPosition, bodyFrame, randomUnit, rootExchangeSite} from './particle-world.js';
 import {traceTransfer} from './material-trace.js';
-import {captureJunctionBends,pullWallJunctions,updateWallJunctions} from './wall-junctions.js?v=fronts-2';
+import {growJunctionMembranes} from './junction-membranes.js';
+import {captureJunctionBends,pullWallJunctions,updateWallJunctions} from './wall-junctions.js?v=canopy-1';
 import {bodyParts,cellRadius} from './body.js';
 
 const RANGE = 2.8, INTERVAL = .65, MAX_SEGMENTS = 6400, OWNER_LIMIT = 48;
@@ -129,7 +131,7 @@ function segmentDistanceSquared(px,py,pz,a,b){
 
 // Orthogonally project the sphere centre onto the facet. If it is outside
 // the triangle, the closest point belongs to one of the three finite edges.
-function triangleDistanceSquared(px,py,pz,a,b,c) {
+export function triangleDistanceSquared(px,py,pz,a,b,c) {
   const ux=b.x-a.x,uy=b.y-a.y,uz=b.z-a.z,vx=c.x-a.x,vy=c.y-a.y,vz=c.z-a.z;
   const wx=px-a.x,wy=py-a.y,wz=pz-a.z,uu=ux*ux+uy*uy+uz*uz,vv=vx*vx+vy*vy+vz*vz;
   const uv=ux*vx+uy*vy+uz*vz,wu=wx*ux+wy*uy+wz*uz,wv=wx*vx+wy*vy+wz*vz;
@@ -199,7 +201,7 @@ function rootEnvironment(w,body){
   const source=p.starterSites?rootExchangeSite(p,grain):p.site[grain];
   const site=source>=0?source:p.site[grain];
   return {site,wet:Math.min(1,p.water[grain]/(.035+.22*p.mass[grain])),
-    light:w.sun[site]*(1-.45*(w.cloud?.[site]??0))};
+    light:w.sun[site]*(1-.45*(w.cloud?.[site]??0))*(body.tissueLight??1)};
 }
 function tissueFrame(w,body){
   const f=bodyFrame(w,body);
@@ -1144,6 +1146,7 @@ export function advanceLivingNetwork(w,dt) {
   if(sheets)for(const f of net.patches)if(!f.builders?.length)
     founderArea.set(f.ownerId,(founderArea.get(f.ownerId)??0)+(f.surfaceArea??f.restArea));
   const active=[],fresh=new Map(),liveGrowers=new Map(),wallMoisture=new Map();
+  const attenuation=canopyTransmission(net,w.sunDirection);
   for (const body of w.animals) {
     if (body.type!=='plant' || !(body.energy>0)) continue;
     let owner=net.owners.get(body.id);
@@ -1160,6 +1163,7 @@ export function advanceLivingNetwork(w,dt) {
     owner.absorbed=total;
     if(sheets){
       liveGrowers.set(body.id,body);
+      body.tissueLight=attenuation(bodyPosition(w,body),cellRadius(body),body.id);
       const {wet,light}=rootEnvironment(w,body);
       wallMoisture.set(body.id,wet);
       owner.supply=Math.min(1,4.7*flow/elapsed)*(.18+.82*wet);
@@ -1301,20 +1305,11 @@ export function advanceLivingNetwork(w,dt) {
       const strength=owner.credit*(.55+body.genes.adhesion)+.50*Math.log1p(ribCount);
       candidates.push({body,owner,strength,ribCount});
     }
-    // Local competition for the same light and surrounding pore volume. Model
-    // distance is continuous across hash cells; established beds cast a wider
-    // shadow while genuinely isolated roots can still start independent fronds.
+    // Open margins of nearby colonies can both grow. Only intervening
+    // tissue intercepts direct light; growth still pays local reserves.
     candidates.sort((a,b)=>b.strength-a.strength||a.body.id-b.body.id);
-    const stands=new Map();let visited=0;
-    for(const {body,owner,ribCount} of candidates){
-      const radius=5+.35*Math.sqrt(ribCount);
-      let shaded=false;
-      nearby(stands,owner.root,10,8,other=>{
-        if(distance(owner.root,other)<Math.max(radius,other.radius))shaded=true;
-      });
-      if(shaded)continue;
-      const canopy={...owner.root,radius},keyId=key(canopy.x,canopy.y,canopy.z,8);
-      if(!stands.has(keyId))stands.set(keyId,[]);stands.get(keyId).push(canopy);
+    let visited=0;
+    for(const {body,owner} of candidates){
       visited++;
       const edges=groups.get(body.id)??[];
       owner.cambiumBudget=edges.length>3?.30*owner.credit:0;
@@ -1335,8 +1330,10 @@ export function advanceLivingNetwork(w,dt) {
     developVeinsAndLamina(w,net,solids,elapsed);
     // Newly secreted walls grew directly from a supplied front in this step.
     for(const e of net.segments)if(e.id>priorSerial)connected.add(e.id);
-    updateWallJunctions(w,net,connected,wallMoisture,(a,b,r)=>!intersectsSolid(solids,a,b,null,r),elapsed,
-      {bodies:liveGrowers,fresh,reserveFor});
+    const sources={bodies:liveGrowers,fresh,reserveFor};
+    updateWallJunctions(w,net,connected,wallMoisture,(a,b,r)=>!intersectsSolid(solids,a,b,null,r),elapsed,sources);
+    growJunctionMembranes(w,net,connected,wallMoisture,sources,elapsed,
+      (a,b,c,r)=>!intersectsSolid(solids,a,b,c,r),triangleDistanceSquared);
     return;
   }
   if (!active.length || kept.length>=MAX_SEGMENTS) return;

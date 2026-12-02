@@ -1,4 +1,5 @@
 import {soilContactGrains,soilGrainField,soilCoreRadius,soilNeckRadius} from './soil-grains.js';
+import {paintMembrane} from './membrane-view.js';
 import {wallPattern} from './tissue-grains.js?v=fronts-1';
 // Orthographic point rasterizer. The same depth/owner buffer used for display
 // resolves a click, including grains seen through an opening in the front wall.
@@ -537,6 +538,17 @@ export function renderer(canvas){
         if(oa&&ob)wallJoint(j,base+i,tones(family(w,{lineageId:oa.family})),tones(family(w,{lineageId:ob.family})));
       }
     }
+    const membranes=net?.junctionMembranes??[];
+    const membraneBase=gelBase+(w.colonyGel?.beads.length??0)+junctions.length;
+    for(let i=0;i<membranes.length;i++){
+      const m=membranes[i];
+      if(!(m.area>0&&m.mass>0))continue;
+      const inks=m.owners.map(id=>tones(family(w,{lineageId:net.owners.get(id)?.family??id})));
+      const total=m.builders.reduce((sum,b)=>sum+b.amount,0);
+      const share=total>0?m.builders[1].amount/total:.5;
+      const ink=inkOver(inks[0][2],inks[1][2],share);
+      paintMembrane(m,membraneBase+i,ink,{project,scale,cols,rows,pixels,depth,ids,inkOver});
+    }
   }
   function gelColors(w,b){
     const own=tones(family(w,{lineageId:b.family,pigment:b.pigment,pigmentShift:b.pigmentShift}));
@@ -821,6 +833,13 @@ export function renderer(canvas){
     const point=focus.map((v,k)=>v+x*frame[0][k]+y*frame[1][k]+z*frame[2][k]);
     return {bead:b,point,visibleBeads:best.beads.size};
   };
+  draw.membraneCoverage=id=>{
+    const net=latest?.livingNetwork,slot=net?.junctionMembranes?.findIndex(m=>m.id===id)??-1;
+    if(slot<0)return 0;
+    const owner=p.count+net.segments.length+net.patches.length+1+(latest.colonyGel?.beads?.length??0)+net.wallJunctions.length+slot;
+    let count=0;for(const visible of ids)if(visible===owner)count++;
+    return count;
+  };
   draw.wallCoverage=(owner,layers)=>{
     const net=latest?.livingNetwork;if(!net)return [];
     const base=p.count+1+net.segments.length,counts=layers.map(()=>0);
@@ -851,6 +870,12 @@ export function renderer(canvas){
     const network=latest.livingNetwork,junctions=network?.wallJunctions;
     if(junctions?.length){
       const base=p.count+1+network.segments.length+network.patches.length+(latest.colonyGel?.beads.length??0);
+      const wall=network.junctionMembranes?.[id-base-junctions.length];
+      if(wall){
+        const seam=junctions.find(s=>s.id===wall.junctions[0]),d=seam&&points[seam.site],tri=wall.triangles[0];
+        if(d&&tri)return {junction:seam.id,membrane:wall.id,x:RADIUS*Math.atan2(d[0],d[2]),y:LAT*Math.asin(d[1]),
+          point:['x','y','z'].map(k=>(tri.a[k]+tri.b[k]+tri.c[k])/3)};
+      }
       const j=junctions[id-base],d=j&&points[j.site];
       if(d)return {junction:j.id,x:RADIUS*Math.atan2(d[0],d[2]),y:LAT*Math.asin(d[1]),
         point:[(j.a.x+j.b.x)/2,(j.a.y+j.b.y)/2,(j.a.z+j.b.z)/2]};
