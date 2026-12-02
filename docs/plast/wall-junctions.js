@@ -1,6 +1,7 @@
 // Collars weld material points on two independently grown ribs. The centre
 // line of a curved rib follows a -> mid -> b, exactly as its visible wall.
 import {traceTransfer} from './material-trace.js';
+import {exchangeAcrossJunction} from './junction-exchange.js';
 
 const clamp=x=>Math.max(0,Math.min(1,x));
 const dot=(a,b)=>a.x*b.x+a.y*b.y+a.z*b.z;
@@ -129,12 +130,14 @@ function release(w,net,j,reason){
   net.returned+=j.mass;net.junctionReturned=(net.junctionReturned??0)+j.mass;
   net.junctionsBroken=(net.junctionsBroken??0)+1;
   net.lastJunctionBreak={id:j.id,time:w.time,edgeA:j.edgeA,edgeB:j.edgeB,ownerA:j.ownerA,ownerB:j.ownerB,
-    a:{...j.a},b:{...j.b},site:j.site,returned:j.mass,reason,strain:j.strain};
+    a:{...j.a},b:{...j.b},site:j.site,returned:j.mass,reason,strain:j.strain,
+    crossed:j.crossed??0,netCrossed:j.netCrossed??0,accreted:j.accreted??0,
+    builders:j.builders.map(source=>({...source}))};
   const history=net.junctionBreakHistory??=[];
   history.push(net.lastJunctionBreak);if(history.length>64)history.shift();
 }
 
-export function updateWallJunctions(w,net,rooted,wet,clear,elapsed){
+export function updateWallJunctions(w,net,rooted,wet,clear,elapsed,sources){
   const all=new Map(net.segments.map(e=>[e.id,e])),live=[],existing=new Set();
   const scars=net.junctionScars??new Map(),nextScars=new Map();
   for(const j of net.wallJunctions??[]){
@@ -152,6 +155,7 @@ export function updateWallJunctions(w,net,rooted,wet,clear,elapsed){
       release(w,net,j,reason);
       scars.set(key,{u:j.u,v:j.v,span:j.gauge});continue;
     }
+    exchangeAcrossJunction(w,net,j,a,b,sources,wet,rooted,dist(j.a,j.b),elapsed,clear,capsuleRadius);
     existing.add(key);live.push(j);net.mass+=j.mass;
   }
   // An intact wet wall from a living owner can graft to an independently

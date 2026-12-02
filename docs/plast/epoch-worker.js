@@ -1,5 +1,5 @@
 import {prepareWaterView} from './water-view.js';
-import {step} from './world.js?v=fronts-1';
+import {step} from './world.js?v=fronts-2';
 
 let world, seen, running=false, horizon, lastProgress, needWater=false, awaitingJunction=false;
 function postSnapshot(message){

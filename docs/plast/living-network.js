@@ -2,7 +2,7 @@
 // source is the producer's energy pool after root assimilation (nutrition.js).
 import {bodyPosition, bodyFrame, randomUnit, rootExchangeSite} from './particle-world.js';
 import {traceTransfer} from './material-trace.js';
-import {captureJunctionBends,pullWallJunctions,updateWallJunctions} from './wall-junctions.js';
+import {captureJunctionBends,pullWallJunctions,updateWallJunctions} from './wall-junctions.js?v=fronts-2';
 import {bodyParts,cellRadius} from './body.js';
 
 const RANGE = 2.8, INTERVAL = .65, MAX_SEGMENTS = 6400, OWNER_LIMIT = 48;
@@ -1335,7 +1335,8 @@ export function advanceLivingNetwork(w,dt) {
     developVeinsAndLamina(w,net,solids,elapsed);
     // Newly secreted walls grew directly from a supplied front in this step.
     for(const e of net.segments)if(e.id>priorSerial)connected.add(e.id);
-    updateWallJunctions(w,net,connected,wallMoisture,(a,b,r)=>!intersectsSolid(solids,a,b,null,r),elapsed);
+    updateWallJunctions(w,net,connected,wallMoisture,(a,b,r)=>!intersectsSolid(solids,a,b,null,r),elapsed,
+      {bodies:liveGrowers,fresh,reserveFor});
     return;
   }
   if (!active.length || kept.length>=MAX_SEGMENTS) return;

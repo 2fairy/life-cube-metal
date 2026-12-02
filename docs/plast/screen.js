@@ -74,7 +74,7 @@ function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
 function startEpoch(){
   if(epochWorker)return;
   paused=false;acc=0;playLabel();
-  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=fronts-1',import.meta.url),{type:'module'});
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=fronts-2',import.meta.url),{type:'module'});
   $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
   worker.onmessage=({data})=>{
     if(worker!==epochWorker)return;
@@ -294,6 +294,15 @@ function draw(now,interactive){
     $('inspect').textContent=(j?'Колонии №'+j.ownerA+' и №'+j.ownerB:'Стык колоний')+
       (junction?' · шов №'+j.id+'\nМасса '+measureStock(j.mass)+' · растяжение '+number2(100*(j.strain??0))+'%'+
       ' · натяжение '+measureStock(j.tension??0):' · шов распался'+returned);
+    if(!junction&&lost?.id===selection.site.junction&&lost.crossed>0){
+      $('inspect').textContent+='\nПрошло через шов '+measureStock(lost.crossed)+' · утолщение '+measureStock(lost.accreted??0);
+    }
+    if(junction?.crossed>0){
+      const flow=junction.flux??0;
+      const direction=flow?' · сейчас №'+(flow>0?j.ownerA:j.ownerB)+' → №'+(flow>0?j.ownerB:j.ownerA)+' · '+measureStock(Math.abs(flow))+' ед./с':' · поток остановился';
+      $('inspect').textContent+='\nПрошло через шов '+measureStock(j.crossed)+direction+
+        '\nВложено в утолщение '+measureStock(j.accreted??0);
+    }
   }else if(selection?.site?.gel){
     $('inspect').textContent=gel?'Слизь · шарик №'+gel.id+' · семейство №'+gel.family+
       '\nСухая масса '+measureStock(gel.mass)+' · вода '+measureStock(gel.water)+
@@ -794,7 +803,7 @@ function dispatchClock(){
   if(ticks<Math.max(1,Math.floor(speed*interval/clockStep))||liveClock?.busy)return;
   if(!liveClock){
     let worker;
-    try{worker=new Worker(new URL('./epoch-worker.js?v=fronts-1',import.meta.url),{type:'module'});}
+    try{worker=new Worker(new URL('./epoch-worker.js?v=fronts-2',import.meta.url),{type:'module'});}
     catch{clockDisabled=true;return;}
     const session=liveClock={worker,busy:false,source:null,trace:null};
     worker.onmessage=({data})=>{
@@ -908,7 +917,7 @@ export function readJunctionObservation(){
   const network=w.livingNetwork;
   return {time:w.time,live:(network?.wallJunctions??[]).map(j=>({id:j.id,ownerA:j.ownerA,ownerB:j.ownerB,
     edgeA:j.edgeA,edgeB:j.edgeB,mass:j.mass,radius:j.radius,born:j.born,
-    strain:j.strain,tension:j.tension,a:{...j.a},b:{...j.b}})),
+    strain:j.strain,tension:j.tension,flux:j.flux??0,crossed:j.crossed??0,accreted:j.accreted??0,a:{...j.a},b:{...j.b}})),
     lastBreak:network?.lastJunctionBreak??null};
 }
 export function readObservation(){
@@ -935,7 +944,7 @@ export function readObservation(){
   mix(w.freeWater);
   for(const j of w.livingNetwork?.wallJunctions??[]){
     for(const n of [j.a,j.b]){mix(n.x);mix(n.y);mix(n.z);}
-    mix(j.mass);mix(j.tension??0);
+    mix(j.mass);mix(j.tension??0);if(j.crossed){mix(j.crossed);mix(j.netCrossed);mix(j.accreted);}
   }
   const picked=selection?.site?.patch?w.livingNetwork?.patches.find(f=>f.id===selection.site.patch):null;
   return {shape:w.smallStart?w.shape:'atlas',smallStart:!!w.smallStart,availableFood:w.food.reduce((n,v)=>n+v,0),contactField:groundView,sheetAtSelection:selection?.site?.selectionFacts??null,
