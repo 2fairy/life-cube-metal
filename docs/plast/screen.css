@@ -93,8 +93,8 @@ dd {margin:0;font-weight:650}
 #followLine{font-size:12px;border:1px solid var(--rule);margin:4px 4px 0 0}
 
 #symbolKey i {width:13px;height:13px;border-radius:50%;display:inline-block}
-#symbolKey .mineral {background:#cb893c} #symbolKey .water {background:#329bd2}
-#symbolKey .family {background:linear-gradient(100deg,#a1aa43 33%,#ec786a 33% 66%,#b979c5 66%)}
+#symbolKey .mineral {background:#cb893c} #symbolKey .foodGrain {background:#d3b16c} #symbolKey .water {background:#329bd2}
+#symbolKey .family {background:conic-gradient(#8bcd3e 25%,#a568eb 25% 50%,#f24e4f 50% 75%,#2dcccc 75%)}
 #cellFocus,#nextCell,#builder {border:1px solid var(--rule);font-size:12px}
 #builder,#cellFocus,#nextCell {margin:4px 4px 0 0}
 #overview {font-size:19px;border-left:1px solid var(--rule);border-radius:0}

@@ -3,7 +3,6 @@ import {watchMaterialSite} from './material-trace.js';
 import {heritageText,observedPath,when} from './observation.js';
 import {addressLabel,addressAt} from './atlas-grid.js';
 import {cell,area,points} from './surface.js?v=geodesic2';
-import {plantSign} from './atlas-signs.js';
 import {mountTimeline} from './timeline.js';
 import {describeDiet,rootLight,habitat,LAT,sample,RADIUS,clamp,createWorld,step} from './world.js?v=geodesic2';
 import {renderer,viewScale} from './particle-view.js';
@@ -73,7 +72,7 @@ function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
 function startEpoch(){
   if(epochWorker)return;
   paused=false;acc=0;playLabel();
-  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=ground-contact',import.meta.url),{type:'module'});
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=sediment',import.meta.url),{type:'module'});
   $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
   worker.onmessage=({data})=>{
     if(worker!==epochWorker)return;
@@ -129,8 +128,7 @@ function showEvents(){
 const number=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0});
 const format=v=>number.format(v);
 const habitatRole={aquatic:'water',amphibious:'shore',terrestrial:'soil'};
-const plantNames={algae:'Водоросль',kelp:'Ламинария',reed:'Тростник',snag:'Затопленное растение',grass:'Трава',pine:'Хвойное дерево',crown:'Лиственное дерево'};
-const animalNames={aquatic:'Водный обитатель',amphibious:'Береговой обитатель',terrestrial:'Наземный обитатель'};
+const cellRoles={plant:'Продуцент',hunter:'Хищник',grazer:'Потребитель',aquatic:'Водный обитатель',amphibious:'Береговой обитатель',terrestrial:'Наземный обитатель'};
 const roleButtons={plant:'findPlant',grazer:'findGrazer',hunter:'findHunter',water:'findWater',shore:'findShore',soil:'findSoil'};
 const panelButtons=[...document.querySelectorAll('[data-panel]')];
 let panel=null,measuring=false;
@@ -164,7 +162,7 @@ function mapKey(){
   $('ramp').hidden=layer==='terrain'||layer==='rivers';
   $('findRiver').hidden=layer!=='rivers';
   $('ramp').style.background=layer==='core'?'linear-gradient(90deg,#ebdeb5,#9e3324)':layer==='sun'?'linear-gradient(90deg,#3d4d6e,#facd4f)':layer==='heat'?'linear-gradient(90deg,#3d82c9,#ebab42)':layer==='cloud'?'linear-gradient(90deg,#4278ad,#e8ebf2)':layer==='food'?'linear-gradient(90deg,#e1e8cc,#2e8561)':'linear-gradient(90deg,#e3dbba,#574029)';
-  $('mapKey').textContent={core:'От светлого к красному — интенсивность нагрева недр, от 0 до 1.',rivers:'Синий показывает участки стока в геодезическом слое среды.',terrain:'Охра — минеральные зёрна, синий — удержанная вода. Цвет клетки показывает её семейство.',sun:'От ночи к полудню · 0–100% прямого света',heat:'От прохлады к теплу · шкала 0–36 °C модели',cloud:'От ясного неба к облачному · 0–100%',food:'От бледного к зелёному · 0–8 и более единиц питания на участок',organic:'От светлого к тёмному · 0–4 и более единиц перегноя на участок'}[layer];
+  $('mapKey').textContent={core:'От светлого к красному — интенсивность нагрева недр, от 0 до 1.',rivers:'Синий показывает участки стока в геодезическом слое среды.',terrain:'Светлые песчинки показывают запас пищи в охристом грунте, синий — воду. Цветные точки — клетки родственных семейств.',sun:'От ночи к полудню · 0–100% прямого света',heat:'От прохлады к теплу · шкала 0–36 °C модели',cloud:'От ясного неба к облачному · 0–100%',food:'От бледного к зелёному · 0–8 и более единиц питания на участок',organic:'От светлого к тёмному · 0–4 и более единиц перегноя на участок'}[layer];
 }
 $('layer').onchange=mapKey;mapKey();
 
@@ -477,7 +475,7 @@ function grainEventText(e){
   return when(e.time)+' · '+(processName[e.kind]??e.kind)+pair+' · '+number2(e.amount)+' ед.'+cause+note;
 }
 function describe(b){
-  const who=(b.type==='plant'?plantNames[plantSign(b)]:animalNames[b.ecotype])+' №'+b.id+' · '+b.cells+' кл.';
+  const who=(cellRoles[b.type]??cellRoles[b.ecotype]??'Обитатель')+' №'+b.id+' · '+b.cells+' кл.';
   const light=Math.round(100*rootLight(w,b.root));
   if(b.type==='plant')return who+'\n'+(b.uptake>0?'Усвоено '+b.uptake.toFixed(3)+' ед. за шаг':light<2?'Ночной покой':'Укоренено')+' · свет у корня '+light+'%'+(b.lastCultivation?' · получено питание от №'+b.lastCultivation.carrierId:'');
   const action=b.sharing?'Передаёт пищу соседу':b.defending?'Вытесняет чужака':b.grazing?'Ест растение':b.breakingDown?'Разлагает органику':b.hunting?'Преследует добычу':b.scar?'Уходит после укуса':b.load>.15?'Переносит грунт':b.rest?'Остановилась':b.crawl?(b.crawl.last?.travel>0?'Ползёт':b.crawl.support?'Опирается':'Остановилась'):'Движется';
@@ -635,7 +633,7 @@ function dispatchClock(){
   if(ticks<Math.max(1,Math.floor(speed*interval/clockStep))||liveClock?.busy)return;
   if(!liveClock){
     let worker;
-    try{worker=new Worker(new URL('./epoch-worker.js?v=ground-contact',import.meta.url),{type:'module'});}
+    try{worker=new Worker(new URL('./epoch-worker.js?v=sediment',import.meta.url),{type:'module'});}
     catch{clockDisabled=true;return;}
     const session=liveClock={worker,busy:false,source:null,trace:null};
     worker.onmessage=({data})=>{

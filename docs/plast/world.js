@@ -14,7 +14,8 @@ import {recognize,regroup} from './societies.js';
 import {initializeHydrology,advanceHydrology} from './hydrology.js';
 import {founderEcotype,inheritEcotype,adaptationFitness,canSettle,canMoveTo,plantForm} from './ecology.js';
 import {addressAt,addressCenter,hexAddress,hexPoints,hexNeighbors,HEX_COUNT,nearbyCenters} from './atlas-grid.js';
-import {initializeGenealogy,recordBirth,recordDeath,recordHabitat} from './genealogy.js';
+import {founderPigment,inheritedPigmentShift} from './pigment.js';
+import {initializeGenealogy,recordBirth,recordDeath,recordHabitat} from './genealogy.js?v=sediment';
 import {initializeChronicle,beginChronicleStep,chronicleHop,chronicleBirth,chronicleDeath,finishChronicleStep} from './chronicle.js';
 // Organisms transport sediment across the finite surface of a sphere.
 export const N=151, MID=(N-1)/2, R=MID-2;
@@ -134,7 +135,7 @@ const optimum={water:SEA-.55,shore:SEA,soil:SEA+.55};
 const CAP=15000, CELL_MASS=1.5;
 export const formNames=['плитка','линза','стрела','трилистник','зерно','крест'];
 export const formIndex=g=>Math.min(formNames.length-1,Math.floor(g.outline*formNames.length));
-function spawn(w,x,y,parent,settlement){
+function spawn(w,x,y,parent,settlement,neighbourFounders=[]){
   const random=()=>uniform(w),rand=(a,b)=>a+(b-a)*random();
   let siteHeight=sample(w.height,x,y);
   const ecotype=parent?inheritEcotype(parent,siteHeight,w.sea,random):founderEcotype(siteHeight,w.sea,random);
@@ -177,21 +178,12 @@ function spawn(w,x,y,parent,settlement){
     water:0,angle:rand(0,TAU),phase:rand(0,TAU),turn:0,energy:parent?2:rand(2,5),
     age:0,lifetime:0,lifespan:type==='plant' && genes.shell>.65?rand(150,310):rand(48,135),rest:0,decision:0,load:0,
     digestion:0,scar:0,hunting:0,mass:1,spread:0};
-  if(parent?.pigment!=null)born.pigment=parent.pigment;
-  else if(w.particles){
-    // Founder pigments correspond to the closest mineral source in space.
-    // Neighbouring brood packets inherit this chemistry even after dispersal.
-    const p=w.particles,k=born.root;
-    let nearest=Infinity,source=0;
-    for(let i=0;i<p.nuclei.length;i++){
-      const n=p.nuclei[i],d=(p.x[k]-n.x)**2+(p.y[k]-n.y)**2+(p.z[k]-n.z)**2;
-      if(d<nearest){nearest=d;source=i;}
-    }
-    const n=p.nuclei[source],phase=w.phase;
-    const field=Math.sin(phase+.13*(p.x[k]-n.x)+.05*(p.z[k]-n.z))+
-      .75*Math.sin(.09*p.y[k]-.12*p.z[k]+n.phase);
-    const hue=(source+(field<-.7?2:field>.85?1:0)+(w.seed%3))%3;
-    born.pigment=hue*4+Math.min(3,Math.floor(4*genes.signal));
+  if(parent?.pigment!=null){
+    born.pigment=parent.pigment;
+    born.pigmentShift=inheritedPigmentShift(parent,born);
+  }else if(!parent&&w.particles){
+    born.pigment=founderPigment(born,w.seed,neighbourFounders);
+    born.pigmentShift=0;
   }
   w.founderSlots?.add(option.address.k);
   recordBirth(w,born,parent);
@@ -207,19 +199,21 @@ function sow(w,x,y,settlement) {
   const p=w.particles,k=index(x,y),nursery=w.nursery;
   const h=w.height[k],xx=Math.floor(p.x[k]/3),yy=Math.floor(p.y[k]/3),zz=Math.floor(p.z[k]/3);
   let parent=null,best=Infinity;
+  const neighbourFounders=new Set(settlement?.packetFounders);
   for(let dz=-1;dz<=1;dz++)for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
     const group=nursery.get(nurseryKey(xx+dx,yy+dy,zz+dz));if(!group)continue;
     for(const a of group){
-      if(a.seedBrood<=0 || !canSettle(a.ecotype,h,w.sea))continue;
-      if(settlement?.role&&(a.type==='plant')!==(settlement.role==='producer'))continue;
       const j=a.root;
       const distance=(p.x[j]-p.x[k])**2+(p.y[j]-p.y[k])**2+(p.z[j]-p.z[k])**2;
+      if(distance<7.8)neighbourFounders.add(a);
+      if(a.seedBrood<=0 || !canSettle(a.ecotype,h,w.sea))continue;
+      if(settlement?.role&&(a.type==='plant')!==(settlement.role==='producer'))continue;
       if(distance<best && distance<7.8){best=distance;parent=a;}
     }
   }
   if(settlement?.founder)parent=null;
   const seedPacket=settlement&&!parent?{...settlement,founder:settlement.role}:settlement;
-  const born=spawn(w,x,y,parent,seedPacket);
+  const born=spawn(w,x,y,parent,seedPacket,neighbourFounders);
   if(!born)return null;
   const reserve=3.5,cost=reserve+CELL_MASS,initial=w.inoculum;
   initial.remaining-=cost;
@@ -301,7 +295,7 @@ function placeStarterPackets(w,population){
     if(centre<0)continue;
     usedCentres.add(centre);
     const queue=[centre],seen=new Set(queue),target=Math.min(16,population-w.animals.length);
-    let placed=0;
+    let placed=0;const packetFounders=[];
     for(let i=0;i<queue.length&&placed<target&&i<128;i++){
       const address=queue[i],pos=addressCenter(hexAddress(address)),k=cell(pos.lon,pos.lat);
       for(const next of hexNeighbors[address]){
@@ -313,8 +307,11 @@ function placeStarterPackets(w,population){
       // The founding packet is producer-rich; with an established substrate
       // consumers can graze and hunt without immediately stripping every root.
       const role=placed%4===1?'mobile':'producer';
-      const b=sow(w,pos.lon*RADIUS,pos.lat*LAT,{founder:placed<4?role:null,role,address});
-      if(b){w.animals.push(b);occupancy[k]++;placed++;}
+      const b=sow(w,pos.lon*RADIUS,pos.lat*LAT,{founder:placed<4?role:null,role,address,packetFounders});
+      if(b){
+        w.animals.push(b);occupancy[k]++;placed++;
+        if(b.parentId===null)packetFounders.push(b);
+      }
 
     }
   }

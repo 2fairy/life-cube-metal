@@ -1,3 +1,5 @@
+import {pigmentRGB} from './pigment.js';
+
 // Immutable birth/death evidence is kept separately from the living population.
 // Every birth has exactly one parent; archives survive carcass decomposition.
 const rounded = value => Math.round(value * 1e5) / 1e5;
@@ -22,7 +24,7 @@ export function recordBirth(w, b, parent = null) {
     else changes.ecotype = {from: parent.ecotype, to: b.ecotype};
   }
   b.parentId = parent?.id ?? null;
-  const entry = {id:b.id,parentId:b.parentId,lineageId:b.lineageId,pigment:b.pigment,
+  const entry = {id:b.id,parentId:b.parentId,lineageId:b.lineageId,pigment:b.pigment,pigmentShift:b.pigmentShift,
     generation:b.generation,bornAt:rounded(w.time),diedAt:null,
     typeAtBirth:b.type,ecotypeAtBirth:b.ecotype,plantFormAtBirth:b.plantForm,
     genes,changes,inherited,children:[],birthSite:siteOf(w,b,k),deathSite:null,
@@ -101,8 +103,11 @@ export function followDescendant(w,id) {
   return w.animals.find(b=>b.id===best.id)??null;
 }
 
-export function lineageColor(lineageId) {
-  // Stable across resets, palettes and export. Nearby IDs receive unrelated hues.
+export function lineageColor(lineageId,w) {
+  const entry=w?.genealogy?.get(lineageId);
+  const rgb=pigmentRGB(entry?.pigment,entry?.pigmentShift);
+  if(rgb)return 'rgb('+rgb.join(' ')+')';
+  // Legacy worlds without recorded pigment retain their stable ID colour.
   let h=Math.imul(lineageId|0,0x9e3779b1)>>>0;
   h^=h>>>16;h=Math.imul(h,0x85ebca6b)>>>0;h^=h>>>13;
   h>>>=0;

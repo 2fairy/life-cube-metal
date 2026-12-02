@@ -70,7 +70,7 @@ export function renderer(canvas) {
     const traceProjection=selected?.trace?.length?projectTrace(w,selected.trace,frame,scale,width,height):null;
     if(traceProjection)printTracePath(ctx,traceProjection);
     const selectedLine=Number.isFinite(selected?.lineageId)?selected.lineageId:null;
-    const accent=selectedLine===null?null:lineageColor(selectedLine);
+    const accent=selectedLine===null?null:lineageColor(selectedLine,w);
     function project(u,r) {
       return {x:width/2+scale*r*dot(u,frame[0]),y:height/2+scale*r*dot(u,frame[1])};
     }

@@ -1,4 +1,4 @@
-import {step} from './world.js?v=ground-contact';
+import {step} from './world.js?v=sediment';
 
 let world, seen, running=false, horizon, lastProgress;
 function finish(reason,event=null){

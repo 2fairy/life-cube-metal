@@ -1,6 +1,7 @@
 // Orthographic point rasterizer. The same depth/owner buffer used for display
 // resolves a click, including grains seen through an opening in the front wall.
 import {bodyParts} from './body.js';
+import {pigmentRGB} from './pigment.js';
 import {cell,points} from './surface.js?v=geodesic2';
 import {bodyFrame,bodyPosition,sitePosition} from './particle-world.js';
 
@@ -55,12 +56,23 @@ function palette(r,g,b,pigmented=false){
   ramps.push(steps);
   return ramps.length-1;
 }
-const ROCK=[[190,81,5],[222,114,4],[157,60,8],[198,90,2],[204,84,6],[146,58,6]].map(c=>palette(...c,true));
-const MATRIX=palette(120,84,42,true);
+const ROCK=[[163,104,48],[183,129,64],[145,97,51],[177,117,51],[164,100,47],[135,89,47]].map(c=>palette(...c,true));
+const MATRIX=palette(117,84,48,true);
+const LOAM=palette(105,65,33,true),FOOD_DARK=palette(149,88,36,true),FOOD_LIGHT=palette(205,145,67,true);
+// A permanent small 3D sampling lattice in the mineral frame. The camera
+// reveals the same clumps from another side; pausing does not move the grit.
+const grit=new Uint8Array(32*32*32);
+for(let i=0;i<grit.length;i++)grit[i]=Math.floor(noise(i+17031)*256);
 const BLUE=[[2,107,180],[1,148,203],[1,124,195],[2,133,188]].map(c=>palette(...c,true));
-const FAMILY=[[135,150,25],[125,143,23],[145,155,27],[151,158,28],
-  [236,68,38],[227,60,36],[242,76,39],[222,58,36],
-  [156,26,192],[176,28,207],[140,25,185],[193,28,207]].map(c=>palette(...c,true));
+const cellInks=new Map();
+function cellInk(pigment,shift){
+  const degrees=Number.isFinite(shift)?clamp(Math.round(shift),-12,12):0;
+  const key=pigment*25+degrees+12;
+  if(cellInks.has(key))return cellInks.get(key);
+  const rgb=pigmentRGB(pigment,degrees);
+  if(!rgb)return null;
+  const ink=palette(...rgb,true);cellInks.set(key,ink);return ink;
+}
 const HUMUS=palette(132,99,66);
 const maps={
   sun:[[53,76,108],[247,194,71]],cloud:[[53,98,143],[217,231,236]],
@@ -133,19 +145,18 @@ export function renderer(canvas){
   }
   function family(w,b){
     const id=b.lineageId??w.genealogy?.get(b.sourceId)?.lineageId??b.sourceId;
-    if(families.has(id))return families.get(id);
-    const entry=w.genealogy?.get(id),birth=entry?.birthSite;
-    const pigment=b.pigment??entry?.pigment;
-    if(Number.isInteger(pigment)&&FAMILY[pigment]!==undefined){
-      families.set(id,FAMILY[pigment]);return FAMILY[pigment];
+    const known=b.pigment??families.get(id)??w.genealogy?.get(id)?.pigment;
+    if(Number.isInteger(known)){
+      families.set(id,known);
+      const ink=cellInk(known,b.pigmentShift);
+      if(ink!==null)return ink;
     }
-    // The founder's habitat and inherited signal place neighbouring founder
-    // families in related inks. Descendants retain the founding colour.
-    const h=noise(id),a=(birth?.x??b.x)/RADIUS,t=(birth?.y??b.y)/LAT;
-    const sign=Math.sin(3.1*a+2.2*t)+.7*Math.cos(4.3*t-1.6*a)+.24*((entry?.genes.signal??h)-.5);
-    const base=sign<-.48?8:sign>.57?4:0;
-    const color=FAMILY[base+Math.min(3,Math.floor(4*h))];families.set(id,color);
-    return color;
+    // Older unpigmented worlds retain the habitat ink of the founding family.
+    const entry=w.genealogy?.get(id),birth=entry?.birthSite;
+    const h=noise(id),a=(birth?.x??b.x??0)/RADIUS,t=(birth?.y??b.y??0)/LAT;
+    const sign=Math.sin(3.1*a+2.2*t)+.7*Math.cos(4.3*t-1.6*a)+.24*((entry?.genes?.signal??h)-.5);
+    const pigment=(sign<-.48?8:sign>.57?4:0)+Math.min(3,Math.floor(4*h));
+    families.set(id,pigment);return cellInk(pigment,0);
   }
   // One fixed grid for motion and rest. Each coloured pixel carries the
   // same world owner used by the inspector.
@@ -190,11 +201,31 @@ export function renderer(canvas){
       if(u>=0&&v>=0&&u+v<=1)write(x,y,a.z+u*(b.z-a.z)+v*(c.z-a.z),ink,id);
     }
   }
-  let lastPacking=null,packing;
-  function grainPacking(){
+  let lastPacking=null,packing,gritOrigin,siteMass,foodBands,visibleSites,foodRevision=0;
+  function refreshFood(w){
+    grainPacking(w);
+    let changed=false;
+    for(let k=0;k<foodBands.length;k++){
+      // Grains sharing an address share its finite store in proportion to
+      // their solid mass; the same portion cannot enrich multiple carriers.
+      const mass=siteMass[k],stock=w.food[k];
+      const band=mass>0&&stock>0?Math.round(15*stock/(stock+48*mass)):0;
+      if(foodBands[k]===band)continue;
+      foodBands[k]=band;if(visibleSites[k])changed=true;
+    }
+    if(changed)foodRevision++;
+  }
+  function grainPacking(w){
     if(lastPacking?.[0]===p&&lastPacking[1]===p.revision)return;
+    // Fix each mineral's texture when this deposit first enters the view.
+    // Moving a loose grain carries its grit and exposes another side on orbit.
+    if(lastPacking?.[0]!==p)gritOrigin=[p.x.slice(),p.y.slice(),p.z.slice()];
     lastPacking=[p,p.revision];
     if(packing?.length===p.count)packing.fill(0);else packing=new Uint8Array(p.count);
+    if(siteMass?.length!==w.food.length){
+      siteMass=new Float32Array(w.food.length);foodBands=new Uint8Array(w.food.length);visibleSites=new Uint8Array(w.food.length);
+    }else siteMass.fill(0);
+    for(let i=0;i<(p.used??p.count);i++)siteMass[p.site[i]]+=p.mass[i];
     function touch(i,j){
       const dx=p.x[i]-p.x[j],dy=p.y[i]-p.y[j],dz=p.z[i]-p.z[j],span=p.radius[i]+p.radius[j];
       if(dx*dx+dy*dy+dz*dz>span*span*1.004||!p.mass[i]||!p.mass[j])return;
@@ -204,39 +235,51 @@ export function renderer(canvas){
     if(g)for(let k=0;k<g.count;k++)touch(g.a[k],g.b[k]);
     else for(let i=0;i<(p.used??p.count);i++)if(p.bond[i]>=0)touch(i,p.bond[i]);
   }
-  function packedCore(cx,cy,cz,r,ink,id){
-    // Only solid contacts contribute to a continuous bed. The optical core
-    // lies inside its carrier. Neighbours in the same layer share an ink.
+  function packedCore(cx,cy,cz,r,inks,cuts,i){
+    // Sample actual positions on the optically dense part of the carrier.
+    // Contacts approach the collision surface, whereas loose sand has a
+    // narrower opaque core. No fragment extends into a pore between grains.
     const top=Math.max(0,Math.ceil(cy-r)),bottom=Math.min(rows-1,Math.floor(cy+r)),rr=r*r;
+    const px=gritOrigin[0][i]*13,py=gritOrigin[1][i]*13,pz=gritOrigin[2][i]*13,unit=13/scale;
+    const ex=frame[0][0]*unit,ey=frame[0][1]*unit,ez=frame[0][2]*unit;
+    const ux=frame[1][0]*unit,uy=frame[1][1]*unit,uz=frame[1][2]*unit;
+    const nx=frame[2][0]*unit,ny=frame[2][1]*unit,nz=frame[2][2]*unit;
     for(let y=top;y<=bottom;y++){
-      const dy=y-cy,half=Math.sqrt(rr-dy*dy);
-      const left=Math.max(0,Math.ceil(cx-half)),right=Math.min(cols-1,Math.floor(cx+half));
-      for(let x=left,at=y*cols+left;x<=right;x++,at++){
-        const dx=x-cx,z=cz+Math.sqrt(Math.max(0,rr-dy*dy-dx*dx));
+      const dy=y-cy,half=Math.sqrt(rr-dy*dy),left=Math.max(0,Math.ceil(cx-half)),right=Math.min(cols-1,Math.floor(cx+half));
+      let wx=px+dy*ux+(left-cx)*ex,wy=py+dy*uy+(left-cx)*ey,wz=pz+dy*uz+(left-cx)*ez;
+      for(let x=left,at=y*cols+left;x<=right;x++,at++,wx+=ex,wy+=ey,wz+=ez){
+        const dx=x-cx,h=Math.sqrt(Math.max(0,rr-dy*dy-dx*dx)),z=cz+h;
         if(z<depth[at])continue;
-        pixels[at]=ink;ids[at]=id;depth[at]=z;
+        const gx=Math.floor(wx+h*nx)&31,gy=Math.floor(wy+h*ny)&31,gz=Math.floor(wz+h*nz)&31;
+        const v=grit[gx+32*gy+1024*gz];
+        if(h<r*.42&&v<65)continue;
+        pixels[at]=v<cuts?inks[0]:v<cuts*2.7?inks[1]:v>202?inks[2]:v>158?inks[4]:inks[3];
+        ids[at]=i+1;depth[at]=z;
       }
     }
   }
   function minerals(w,layer){
-    grainPacking();const bound=p.used??p.count;
+    grainPacking(w);visibleSites.fill(0);
+    const bound=p.used??p.count,inks=new Uint32Array(5);
     for(let i=0;i<bound;i++){
       if(!(p.mass[i]>0))continue;
       const r=p.radius[i],rp=r*scale,q=project(p.x[i],p.y[i],p.z[i],temp),cx=q.x,cy=q.y,cz=q.z;
       if(!visible(cx,cy,cz,rp+3))continue;
       const k=p.site[i],fine=p.fineMass?saturate(p.fineMass[i]/p.mass[i]):.5;
+      visibleSites[k]=1;
+      const band=layer==='terrain'?foodBands[k]:0;
       const palette=fieldPalette(w,layer,k)??ROCK[[2,5,0,4,1,3][Math.min(5,Math.floor(fine*6))]];
       const wet=p.film?.[i]??0,wetFraction=Math.min(.60,Math.pow(wet/Math.max(.00001,p.mass[i]),2/3));
       const n=Math.min(96,Math.max(1,Math.ceil(25*r*r))),offset=(i*67)&1023;
       const side=-.50*(p.x[i]*frame[0][0]+p.y[i]*frame[0][1]+p.z[i]*frame[0][2])/reach-
         .62*(p.x[i]*frame[1][0]+p.y[i]*frame[1][1]+p.z[i]*frame[1][2])/reach;
       const tone=depthTone(cz)+side,diameter=clamp(rp/(Math.sqrt(n)*.88),1,2.25*ratio+1);
-      if(packing[i]){
-        const fill=.56+.37*Math.min(1,packing[i]/4);
-        const core=layer==='terrain'?MATRIX:palette;
-        const matrixTone=tone-.86+.64*(fine-.5)+.60*(sampleOffsets[4*offset+3]-.5);
-        packedCore(cx,cy,cz,rp*fill,hue(core,matrixTone),i+1);
-      }
+      const fill=packing[i]? .70+.25*Math.min(1,packing[i]/4):.61;
+      const core=layer==='terrain'?(band>=5?LOAM:MATRIX):palette;
+      const matrixTone=tone-.68+.53*(fine-.5)+.28*(sampleOffsets[4*offset+3]-.5);
+      inks[0]=hue(FOOD_LIGHT,matrixTone+.75);inks[1]=hue(FOOD_DARK,matrixTone+.34);
+      inks[2]=hue(palette,matrixTone+.53);inks[3]=hue(core,matrixTone);inks[4]=hue(core,matrixTone-.74);
+      packedCore(cx,cy,cz,rp*fill,inks,band*4.9,i);
       const wx=p.wetX?.[i]??0,wy=p.wetY?.[i]??0,wz=p.wetZ?.[i]??0;
       for(let j=0;j<n;j++){
         const s=((offset+j*93)&1023)*4,vx=sampleOffsets[s],vy=sampleOffsets[s+1],vz=sampleOffsets[s+2];
@@ -244,7 +287,8 @@ export function renderer(canvas){
         const x=cx+rp*(vx*frame[0][0]+vy*frame[0][1]+vz*frame[0][2]);
         const y=cy+rp*(vx*frame[1][0]+vy*frame[1][1]+vz*frame[1][2]);
         const waterPixel=wetFraction>0&&sampleOffsets[s+3]<wetFraction*(.55+1.75*Math.max(0,vx*wx+vy*wy+vz*wz));
-        const pal=waterPixel&&layer==='terrain'?BLUE[2]:palette;
+        const pal=waterPixel&&layer==='terrain'?BLUE[2]:band>0&&sampleOffsets[s+3]<band*.043?
+          (sampleOffsets[s+3]<band*.014?FOOD_LIGHT:FOOD_DARK):palette;
         mark(x,y,z,diameter,hue(pal,tone+.63*(vx*frame[2][0]+vy*frame[2][1]+vz*frame[2][2])+.23*(sampleOffsets[s+3]-.5)),i+1);
       }
     }
@@ -362,9 +406,14 @@ export function renderer(canvas){
     const e=[f.ex*co+f.nx*si,f.ey*co+f.ny*si,f.ez*co+f.nz*si];
     const n=[f.nx*co-f.ex*si,f.ny*co-f.ey*si,f.nz*co-f.ez*si],u=[f.ux,f.uy,f.uz];
     const points=parts.map(p=>centre.map((v,i)=>v+e[i]*p.x+n[i]*p.y+u[i]*(p.z??0)));
-    const plant=b.type==='plant',genes=b.genes??{};
+    const genes=b.genes??{},elongation=genes.elongation??.5,outline=genes.outline??.5;
+    // The projected dot keeps its body axes as the camera turns. Related cells
+    // range from round grains to short rods; division creates actual neighbours.
+    const long=.59+.33*elongation,short=.61-.28*elongation;
     return {body:b,parts,points,pal:alive?family(w,b):HUMUS,e,n,u,
-      sx:(plant?.55:.70)-.10*(genes.elongation??.5),sy:.82,sz:plant?.39+.13*(1-(genes.leaf??.5)):.53+.13*(genes.shell??.4)};
+      sx:long,sy:short,sz:.40+.22*outline,
+      reserve:alive?saturate((b.energy??0)/(7*parts.length)):0};
+
   }
   function ellipse(g){
     const a=frame.map(row=>[dot(row,g.e)*g.sx,dot(row,g.n)*g.sy,dot(row,g.u)*g.sz]);
@@ -380,7 +429,11 @@ export function renderer(canvas){
     for(let k=0;k<g.parts.length;k++){
       const r=g.parts[k].r*scale*life,id=-1-bi*32-k,q=project(...g.points[k],temp);
       if(!visible(q.x,q.y,q.z,r+1))continue;
-      const cx=q.x,cy=q.y,cz=q.z,ink=hue(g.pal,clamp(depthTone(cz)+.21,1,3));
+      const cx=q.x,cy=q.y,cz=q.z;
+      // The entire cell uses one ink. Reserve per cell affects its brightness,
+      // and the small depth term keeps cells on the back of a fold legible.
+      const tone=clamp(Math.round(42+7*g.reserve+1.6*depthTone(cz)),42,56);
+      const ink=alive?ramps[g.pal][tone]:hue(HUMUS,depthTone(cz));
       if(r<1.6){mark(cx,cy,cz,1,ink,id);continue;}
       shape??=ellipse(g);
       const top=Math.max(0,Math.ceil(cy-r*shape.ry)),bottom=Math.min(rows-1,Math.floor(cy+r*shape.ry));
@@ -447,7 +500,8 @@ export function renderer(canvas){
     if(rememberedWorld!==w||rememberedTime!==w.time||rememberedRevision!==w.revision){
       bodyGeometry=[];relicGeometry=[];prepareGrips(w);rememberedWorld=w;rememberedTime=w.time;rememberedRevision=w.revision;
     }
-    const state=[p,p?.revision,p?.stats?.meniscusWater,scale,...frame[0],...frame[2],...focus,layer,layer==='terrain'?0:w.time];
+    if(p&&layer==='terrain')refreshFood(w);
+    const state=[p,layer==='terrain'?foodRevision:0,p?.revision,p?.stats?.meniscusWater,scale,...frame[0],...frame[2],...focus,layer,layer==='terrain'?0:w.time];
     if(strata&&strata.every((v,i)=>v===state[i])){
       pixels.set(baseInk);depth.set(baseDepth);ids.set(baseIds);
     }else{
