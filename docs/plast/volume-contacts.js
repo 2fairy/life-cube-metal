@@ -72,6 +72,7 @@ function separate(a,b,h) {
 // sees the same sweep. Feeding happens once per touching body pair per step.
 function indexGrains(p,previous){
   const groups=[{bins:new Map(),radius:0},{bins:new Map(),radius:0}];
+  const grains=[],groundGrains=[];
   for(let i=0;i<(p.used??p.count);i++){
     const r=p.radius[i];
     if(!(p.mass[i]>0) || !(r>0))continue;
@@ -79,13 +80,116 @@ function indexGrains(p,previous){
     const wet=Math.cbrt(r**3+3*(p.water?.[i]??0)/(4*Math.PI))-r;
     const prev=previous&&i<previous.used?{x:previous.x[i],y:previous.y[i],z:previous.z[i]}:{x,y,z};
     const travel=Math.hypot(x-prev.x,y-prev.y,z-prev.z),moving=travel>.001;
-    const grain={x,y,z,prev,r,wet,id:i,body:fixed,stamp:0,moving,travel};
+    const grain={x,y,z,prev,r,wet,id:i,body:fixed,stamp:0,moving,travel,ground:!!(p.supported?.[i]??p.bound?.[i])};
+    grains[i]=grain;
+    if(grain.ground)groundGrains.push(grain);
     const group=groups[r>.65?1:0];
     group.radius=Math.max(group.radius,r);
     if(moving)path(x,y,z,prev,(a,b,c)=>add(group.bins,a,b,c,grain));
     else add(group.bins,x,y,z,grain);
   }
-  return {groups,stamp:0};
+  return {groups,grains,groundGrains,stamp:0};
+}
+
+// Reuse the collision bins for all local surface loads in the same step.
+const terrainCache=new WeakMap();
+export function groundSurfaceIndex(w){
+  let entry=terrainCache.get(w);
+  if(!entry||entry.time!==w.time||entry.particles!==w.particles){
+    entry={time:w.time,particles:w.particles,index:indexGrains(w.particles)};
+    terrainCache.set(w,entry);
+  }
+  return entry.index;
+}
+export function nearestGroundSurface(index,c,range=4){
+  let best=null,smallest=range;
+  function consider(q){
+    if(!q.ground)return;
+    const x=q.x-c.x,y=q.y-c.y,z=q.z-c.z,limit=q.r+c.r+smallest;
+    const d2=x*x+y*y+z*z;
+    if(d2>=limit*limit)return;
+    const distance=Math.sqrt(d2),gap=distance-c.r-q.r;
+    if(gap>=smallest)return;
+    smallest=gap;best={id:q.id,x:q.x,y:q.y,z:q.z,r:q.r,gap,distance};
+  }
+  if(!Number.isFinite(range)){
+    for(const q of index.groundGrains)consider(q);
+    return best;
+  }
+  for(const group of index.groups){
+    const reach=group.radius+c.r+range;
+    const xmax=bucket(c.x+reach),ymax=bucket(c.y+reach),zmax=bucket(c.z+reach);
+    for(let i=bucket(c.x-reach);i<=xmax;i++)
+      for(let j=bucket(c.y-reach);j<=ymax;j++)
+        for(let k=bucket(c.z-reach);k<=zmax;k++){
+          const list=group.bins.get(key(i,j,k));if(!list)continue;
+          for(const q of list)consider(q);
+        }
+  }
+  return best;
+}
+
+// A finite piece of tissue transmits load to touching neighbours and through
+// its paid daughter cells. Without a load path the whole connected component
+// settles in the local mineral field; its internal contacts cannot hold it up.
+function settleLivingComponents(cells,bodies,constraints,material,dt){
+  const leader=b=>{while(b.leader!==b){b.leader=b.leader.leader;b=b.leader;}return b;};
+  for(const b of bodies)b.leader=b;
+  for(const {c,q,mineral} of constraints){
+    if(mineral&&!q.ground)continue;
+    const dx=c.x-q.x,dy=c.y-q.y,dz=c.z-q.z;
+    if(dx*dx+dy*dy+dz*dz>(c.r+q.r+tolerance*2)**2)continue;
+    if(mineral)c.body.onRock=true;
+    else leader(c.body).leader=leader(q.body);
+  }
+  for(const b of bodies)if(b.onRock)leader(b).grounded=true;
+  for(const c of cells){
+    const group=leader(c.body);if(group.grounded)continue;
+    // Most cells live within a fraction of a radius of the nearest grain.
+    let near=nearestGroundSurface(material,c,Math.min(.4,group.target?.gap??Infinity));
+    near??=nearestGroundSurface(material,c,Math.min(4,group.target?.gap??Infinity));
+    if(!near&&!group.target)near=nearestGroundSurface(material,c,Infinity);
+    if(!near||near.gap<=0||group.target&&group.target.gap<=near.gap)continue;
+    group.target=near;group.foot=c;
+  }
+  for(const group of bodies){
+    const q=group.target,c=group.foot;
+    if(!q||group.grounded)continue;
+    // A viscously damped acceleration towards the solid. Stop at contact;
+    // the bounded prediction remains inside the contact solver's skin.
+    const speed=(c.body.animal.settlingSpeed??0)*Math.exp(-4*dt)+
+      2.4*(-Math.expm1(-4*dt))/(1+.08*q.gap*q.gap);
+    const shift=Math.min(q.gap,.24,speed*dt)/q.distance;
+    group.fall={x:(q.x-c.x)*shift,y:(q.y-c.y)*shift,z:(q.z-c.z)*shift,speed,limit:1};
+  }
+  // An unsupported pebble or a thin intervening body still excludes volume.
+  // Clip the predicted translation at the first sphere intersection.
+  for(const {c,q,mineral} of constraints){
+    const g=leader(c.body),h=mineral?null:leader(q.body);
+    if(g===h||!g.fall&&!h?.fall)continue;
+    const a=g.fall??fixed,b=h?.fall??fixed;
+    const x=c.x+c.body.x-q.x-q.body.x,y=c.y+c.body.y-q.y-q.body.y,z=c.z+c.body.z-q.z-q.body.z;
+    const dx=a.x-b.x,dy=a.y-b.y,dz=a.z-b.z,approach=x*dx+y*dy+z*dz;
+    if(approach>=0)continue;
+    const length=dx*dx+dy*dy+dz*dz,r=c.r+q.r;
+    const clearance=x*x+y*y+z*z-r*r;
+    // An endpoint inside the near face is resolved by ordinary normal
+    // projection, preserving its tangential slide around the obstacle.
+    if(clearance+2*approach+length<=0&&clearance+r*r+approach>0)continue;
+    const disc=approach*approach-length*clearance;
+    if(disc<0||length<1e-14)continue;
+    const t=Math.max(0,(-approach-Math.sqrt(disc))/length);
+    if(g.fall)a.limit=Math.min(a.limit,t);
+    if(h?.fall)b.limit=Math.min(b.limit,t);
+  }
+  let moving=0;
+  for(const b of bodies){
+    const f=leader(b).fall;
+    b.animal.settlingSpeed=f?f.speed*f.limit:0;
+    if(!f||f.limit<=0)continue;
+    b.x+=f.x*f.limit;b.y+=f.y*f.limit;b.z+=f.z*f.limit;moving++;
+  }
+  return moving;
 }
 
 // A pair of opposed contact normals can trap a body in a narrow pore. Search
@@ -214,6 +318,7 @@ function slipCrowdedBodies(cells,constraints,material,cellRadius,settling){
 
 export function resolveVolumeContacts(w,dt,onContact,passes=12,previousMinerals=null){
   const material=indexGrains(w.particles,previousMinerals);
+  terrainCache.set(w,{time:w.time,particles:w.particles,index:material});
   const displaced=new Set();
   const stats=projectVolumes(w,dt,onContact,passes,material,null,displaced);
   if(onContact&&displaced.size){
@@ -237,20 +342,40 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     // Restoring force belongs to the root or locomotor support. Contact
     // projections below have priority over this compliant attachment.
     const displacement=Math.hypot(off.x,off.y,off.z);
-    const approach=a.crawl?0:a.type==='plant'?Math.min(displacement,dt*.35):Math.min(displacement*(-Math.expm1(-dt*1.6)),dt*.16);
+    const approach=(a.crawl||w.particles.starterSites||w.particles.supported)?0:a.type==='plant'?Math.min(displacement,dt*.35):Math.min(displacement*(-Math.expm1(-dt*1.6)),dt*.16);
     const recoil=displacement?1-approach/displacement:1;
     off.x*=recoil;off.y*=recoil;off.z*=recoil;
     const centre=bodyPosition(w,a),f=bodyFrame(w,a),parts=bodyParts(a);
     const b={x:0,y:0,z:0,nearestGap:Infinity,support:-1,weight:(a.type==='plant'?.28:1)/(1.5*parts.length+.48*a.energy),animal:a,initialEnergy:a.energy};
     if(subset&&!subset.has(a))b.weight=0;
     bodies.push(b);
-    const co=Math.cos(a.angle??0),si=Math.sin(a.angle??0);
+    const co=Math.cos(a.angle??0),si=Math.sin(a.angle??0),start=cells.length;
     for(let i=0;i<parts.length;i++){
       const part=parts[i],e=part.x*co-part.y*si,n=part.x*si+part.y*co,u=part.z??0;
       const x=centre.x+e*f.ex+n*f.nx+u*f.ux,y=centre.y+e*f.ey+n*f.ny+u*f.uy,z=centre.z+e*f.ez+n*f.nz+u*f.uz;
       const prev=a.bodyPose?.[i]??{x,y,z};
       cells.push({x,y,z,prev,r:part.r,body:b,id:cells.length,index:i,stamp:0});
       cellRadius=Math.max(cellRadius,part.r);
+    }
+    if(dt>0&&(w.particles.starterSites||w.particles.supported)&&a.type==='plant'&&a.bodyPose?.length){
+      // A geological address describes habitat; it cannot carry a detached
+      // root. Carry a previously closed physical root pad with its own grain.
+      // During budding, preserve the same material cell instead of anchoring
+      // the new centre of mass at the former centre.
+      const old=a.rootGrip,part=old?.part??0,c=cells[start+part],prev=a.bodyPose[part];
+      if(c&&prev){
+        const q=old&&material.grains[old.id],length=q?q.r+c.r:0;
+        let x=prev.x,y=prev.y,z=prev.z;
+        if(q?.ground){
+          const tx=q.x+old.nx*length,ty=q.y+old.ny*length,tz=q.z+old.nz*length;
+          if(Math.hypot(tx-x,ty-y,tz-z)<=c.r*(.45+(a.genes?.adhesion??0))){
+            x=tx;y=ty;z=tz;
+          }
+        }
+        const dx=x-c.x,dy=y-c.y,dz=z-c.z;
+        off.x+=dx;off.y+=dy;off.z+=dz;
+        for(let i=start;i<cells.length;i++){cells[i].x+=dx;cells[i].y+=dy;cells[i].z+=dz;}
+      }
     }
   }
   let stamp=material.stamp;
@@ -318,6 +443,9 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     const hit=contact(row.c,row.q,true);
     row.sweep=hit?.swept?hit:null;
   }
+  if(dt>0&&(w.particles.starterSites||w.particles.supported)){
+    stats.settlingBodies=settleLivingComponents(cells,bodies,constraints,material,dt);
+  }
   let observed=null;
   for(let pass=0;pass<passes;pass++){
     const reverse=pass%2===1;
@@ -348,6 +476,11 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     const gap=Math.sqrt(dx*dx+dy*dy+dz*dz)-q.r-c.r;
     if(displaced&&gap<-.02*c.r){
       displaced.add(b.animal);if(!mineral)displaced.add(q.body.animal);
+    }
+    if(mineral&&q.ground&&b.animal.type==='plant'&&gap<=.00045&&gap>=-.025*c.r&&
+       Math.abs(gap)<(b.rootGrip?.error??Infinity)){
+      const d=Math.hypot(dx,dy,dz);
+      if(d)b.rootGrip={id:q.id,part:c.index,nx:dx/d,ny:dy/d,nz:dz/d,error:Math.abs(gap)};
     }
     if(gap<=.00045&&gap>=-.025*Math.min(c.r,q.r)){
       const grip=(a,e,target,carrier)=>{
@@ -384,6 +517,7 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     if(subset&&!b.weight)continue;
     if(displaced&&(Math.abs(a.energy-b.initialEnergy)>.05||b.x*b.x+b.y*b.y+b.z*b.z>.25*skin*skin))displaced.add(a);
     a.supportGrain=b.support;
+    if((w.particles.starterSites||w.particles.supported)&&a.type==='plant')a.rootGrip=b.rootGrip??null;
     if(a.crawl){
       a.crawl.support=b.grip??null;
       if(b.grip)a.crawl.adhesion=b.grip;

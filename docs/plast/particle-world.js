@@ -1,5 +1,5 @@
 import {cellRadius} from './body.js';
-import {depositStarterBed,starterFrames} from './starter-deposit.js?v=pixel-world';
+import {depositStarterBed,starterFrames} from './starter-deposit.js?v=ground-contact';
 import {points, neighbors, size, cell} from './surface.js?v=geodesic2';
 
 const R = 151 / (2 * Math.PI), LAT = 150 / Math.PI;
@@ -161,7 +161,7 @@ export function initializeParticles(w, conditions) {
     for(const n of neighbors[k]){
       if(n>=k)continue;
       const gap=length(p,k,n);
-      if(gap<best && gap<1.38*(p.radius[k]+p.radius[n])){best=gap;other=n;}
+      if(gap<best && gap<=p.radius[k]+p.radius[n]+contactEpsilon){best=gap;other=n;}
     }
     if(other>=0){p.bond[k]=other;p.rest[k]=best;p.bound[k]=p.bound[other]=1;}
   }
@@ -171,6 +171,7 @@ export function initializeParticles(w, conditions) {
 
 function seedPoreWater(w,p){
   const c=p.conditions;
+  updateGrainSupport(p);
   // Moisture is withdrawn from the same finite water account as ocean and rain.
   // Pore volumes are computed per particle, including loose grains.
   p.stats.initialFineMass=0;p.stats.capillaryTransfer=0;p.stats.sortedFines=0;
@@ -404,37 +405,154 @@ function logEvent(w,kind,i,target,quantity,extra={}) {
 // screen-space neighbour. A grain's 3D centre distance gates every capture.
 const caches=new WeakMap(), pitch=2.2;
 const key=(x,y,z)=>x+512*y+262144*z;
-function spatialHash(p){
+const contactEpsilon=.00004;
+function spatialHash(p,allBound=false){
   let cache=caches.get(p);
-  if(!cache){cache={heads:new Map(),next:new Int32Array(p.count),roots:new Int32Array(size)};caches.set(p,cache);}
+  if(!cache){cache={heads:new Map(),next:new Int32Array(p.count),roots:new Int32Array(size),sources:[]};caches.set(p,cache);}
   if(cache.next.length<p.count)cache.next=new Int32Array(p.count);
-  const {heads,next}=cache;heads.clear();cache.largestRadius=0;
+  const {heads,next,sources}=cache;heads.clear();sources.length=0;cache.largestRadius=0;
   for(let i=0;i<p.used;i++){
-    if(!p.bound[i]||p.mass[i]<.008)continue;
+    if(!p.bound[i]||!(p.mass[i]>0)||(!allBound&&p.supported&&!p.supported[i]))continue;
     cache.largestRadius=Math.max(cache.largestRadius,p.radius[i]);
-    const bucket=key(Math.floor(p.x[i]/pitch),Math.floor(p.y[i]/pitch),Math.floor(p.z[i]/pitch));
+    const x=p.x[i],y=p.y[i],z=p.z[i],m=p.mass[i];
+    const bucket=key(Math.floor(x/pitch),Math.floor(y/pitch),Math.floor(z/pitch));
     next[i]=heads.get(bucket)??-1;heads.set(bucket,i);
+    if(!allBound){
+      const site=p.site?.[i]??0,group=p.focusOf?.[site]??0;
+      const source=sources[group]??={m:0,x:0,y:0,z:0,moment:0};
+      source.m+=m;source.x+=m*x;source.y+=m*y;source.z+=m*z;source.moment+=m*(x*x+y*y+z*z);
+    }
+  }
+  for(const g of sources)if(g){
+    g.x/=g.m;g.y/=g.m;g.z/=g.m;g.spread=Math.max(.25,g.moment/g.m-g.x*g.x-g.y*g.y-g.z*g.z);
   }
   return cache;
 }
 
 function contact(p,cache,i){
   const px=p.x[i],py=p.y[i],pz=p.z[i];
-  const reach=1.22*(p.radius[i]+cache.largestRadius);
+  const reach=p.radius[i]+cache.largestRadius+contactEpsilon;
   const x0=Math.floor((px-reach)/pitch),x1=Math.floor((px+reach)/pitch);
   const y0=Math.floor((py-reach)/pitch),y1=Math.floor((py+reach)/pitch);
   const z0=Math.floor((pz-reach)/pitch),z1=Math.floor((pz+reach)/pitch);
   let nearest=-1,best=Infinity;
   for(let z=z0;z<=z1;z++)for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
     for(let j=cache.heads.get(key(x,y,z))??-1;j>=0;j=cache.next[j]){
-      const dx=px-p.x[j],dy=py-p.y[j],dz=pz-p.z[j],d2=dx*dx+dy*dy+dz*dz;
-      const capillary=1+.22*unit(p.water[j]/Math.max(.001,p.mass[j]));
-      if(i!==j && d2<best && d2<=((p.radius[i]+p.radius[j])*capillary)**2+1e-6){
-        nearest=j;best=d2;
-      }
+      if(i===j)continue;
+      const dx=px-p.x[j],dy=py-p.y[j],dz=pz-p.z[j],gap=Math.sqrt(dx*dx+dy*dy+dz*dz)-p.radius[i]-p.radius[j];
+      if(gap<=contactEpsilon&&gap<best){nearest=j;best=gap;}
     }
   }
   return nearest;
+}
+
+// A contact pair in free space cannot support a colony. Trace dry contacts
+// back to the massive component of the original deposit; separate mature
+// basins can each supply their own frame of support.
+export function updateGrainSupport(p){
+  let cache=caches.get(p);
+  if(!cache)cache=spatialHash(p,true);
+  const n=p.used,basal=p.substrateCount??0;
+  if(!cache.parent||cache.parent.length<p.count){
+    cache.parent=new Int32Array(p.count);cache.componentMass=new Float64Array(p.count);
+    cache.members=new Int32Array(p.count);cache.hasBed=new Uint8Array(p.count);
+    cache.contactNext=new Int32Array(p.count);
+  }
+  if(!p.supported||p.supported.length<p.count)p.supported=new Uint8Array(p.count);
+  const parent=cache.parent,mass=cache.componentMass,members=cache.members,hasBed=cache.hasBed;
+  const groups=[{heads:new Map(),max:0},{heads:new Map(),max:0}],next=cache.contactNext;
+  function root(i){
+    while(i!==parent[i]){parent[i]=parent[parent[i]];i=parent[i];}
+    return i;
+  }
+  for(let i=0;i<n;i++){
+    parent[i]=i;mass[i]=p.mass[i];members[i]=1;hasBed[i]=Number(i<basal);
+    if(!(p.mass[i]>0))continue;
+    const px=p.x[i],py=p.y[i],pz=p.z[i],r=p.radius[i];
+    for(const group of groups){
+      if(!group.max)continue;
+      const span=r+group.max+contactEpsilon;
+      const x1=Math.floor((px+span)/pitch),y1=Math.floor((py+span)/pitch),z1=Math.floor((pz+span)/pitch);
+      for(let z=Math.floor((pz-span)/pitch);z<=z1;z++)for(let y=Math.floor((py-span)/pitch);y<=y1;y++)
+        for(let x=Math.floor((px-span)/pitch);x<=x1;x++){
+          for(let j=group.heads.get(key(x,y,z))??-1;j>=0;j=next[j]){
+            const dx=px-p.x[j],dy=py-p.y[j],dz=pz-p.z[j],reach=r+p.radius[j]+contactEpsilon;
+            if(dx*dx+dy*dy+dz*dz>reach*reach)continue;
+            let a=root(i),b=root(j);if(a===b)continue;
+            if(mass[a]<mass[b]){const k=a;a=b;b=k;}
+            parent[b]=a;mass[a]+=mass[b];members[a]+=members[b];hasBed[a]|=hasBed[b];
+          }
+        }
+    }
+    const group=groups[r>.65?1:0],bucket=key(Math.floor(px/pitch),Math.floor(py/pitch),Math.floor(pz/pitch));
+    next[i]=group.heads.get(bucket)??-1;group.heads.set(bucket,i);group.max=Math.max(group.max,r);
+  }
+  let largest=-1;
+  for(let i=0;i<n;i++)if(parent[i]===i&&hasBed[i]&&members[i]>=4&&(largest<0||mass[i]>mass[largest]))largest=i;
+  let supported=0;
+  for(let i=0;i<n;i++){
+    const r=root(i);
+    const carries=largest>=0&&hasBed[r]&&members[r]>=4&&(r===largest||mass[r]>=Math.max(1,mass[largest]*.02));
+    p.supported[i]=Number(carries);supported+=Number(carries);
+  }
+  if(p.stats)p.stats.supportedGrains=supported;
+  return p.supported;
+}
+
+function applyGravity(p,cache,i,dt){
+  const px=p.x[i],py=p.y[i],pz=p.z[i],window=1.7,reach=p.radius[i]+cache.largestRadius+window;
+  let ax=0,ay=0,az=0,near=false;
+  const x1=Math.floor((px+reach)/pitch),y1=Math.floor((py+reach)/pitch),z1=Math.floor((pz+reach)/pitch);
+  for(let z=Math.floor((pz-reach)/pitch);z<=z1;z++)for(let y=Math.floor((py-reach)/pitch);y<=y1;y++)
+    for(let x=Math.floor((px-reach)/pitch);x<=x1;x++){
+      for(let j=cache.heads.get(key(x,y,z))??-1;j>=0;j=cache.next[j]){
+        if(i===j)continue;
+        const dx=p.x[j]-px,dy=p.y[j]-py,dz=p.z[j]-pz,d2=dx*dx+dy*dy+dz*dz;
+        const outer=p.radius[i]+p.radius[j]+window;
+        if(d2>=outer*outer)continue;
+        const gap=Math.max(0,Math.sqrt(d2)-p.radius[i]-p.radius[j]);
+        const inv=1/Math.sqrt(Math.max(.003,d2+.24*p.radius[j]**2)),taper=1-gap/window;
+        const f=.55*p.mass[j]*inv**3*taper*taper;
+        ax+=dx*f;ay+=dy*f;az+=dz*f;near=true;
+      }
+    }
+  // Outside the local grain field each distant basin acts through its
+  // softened mass moment. Near a wall its resolved solid neighbours dominate.
+  if(!near)for(const g of cache.sources)if(g){
+    const dx=g.x-px,dy=g.y-py,dz=g.z-pz;
+    const f=.55*g.m/(dx*dx+dy*dy+dz*dz+g.spread)**1.5;
+    ax+=dx*f;ay+=dy*f;az+=dz*f;
+  }
+  const scale=dt/Math.max(1,Math.hypot(ax,ay,az)/1.8);
+  p.vx[i]+=ax*scale;p.vy[i]+=ay*scale;p.vz[i]+=az*scale;
+}
+
+function restOnCarrier(p,cache,i){
+  const j=contact(p,cache,i);if(j<0)return;
+  const dx=p.x[i]-p.x[j],dy=p.y[i]-p.y[j],dz=p.z[i]-p.z[j],d=Math.hypot(dx,dy,dz);
+  if(d<1e-8)return;
+  const nx=dx/d,ny=dy/d,nz=dz/d;
+  const vx=p.vx[i]-p.vx[j],vy=p.vy[i]-p.vy[j],vz=p.vz[i]-p.vz[j];
+  const normal=vx*nx+vy*ny+vz*nz;if(normal>=0)return;
+  const x=vx-normal*nx,y=vy-normal*ny,z=vz-normal*nz;
+  // Static friction can balance a small slope. On a steeper face it
+  // removes only the tangential impulse paid for by the normal reaction.
+  const tangent=Math.hypot(x,y,z),mu=.48+.22*(p.conditions?.cohesion??.5);
+  const slip=tangent?Math.max(0,1+mu*normal/tangent):0;
+  p.vx[i]=p.vx[j]+x*slip;p.vy[i]=p.vy[j]+y*slip;p.vz[i]=p.vz[j]+z*slip;
+}
+
+// Symplectic integration is followed by the same swept rigid-sphere contacts
+// used for every moving grain. Gravity changes velocity, never position or bond.
+export function settleLooseGrains(p,dt,cache=spatialHash(p),first=p.substrateCount??0){
+  const drag=Math.exp(-.60*dt);
+  for(let i=first;i<p.used;i++){
+    if(p.bound[i]&&(p.supported?.[i]??true))continue;
+    p.vx[i]*=drag;p.vy[i]*=drag;p.vz[i]*=drag;
+    applyGravity(p,cache,i,dt);
+    restOnCarrier(p,cache,i);
+    p.x[i]+=p.vx[i]*dt;p.y[i]+=p.vy[i]*dt;p.z[i]+=p.vz[i]*dt;
+  }
 }
 
 // Swept AABBs are hashed into every Cartesian bin they cross. A candidate
@@ -464,6 +582,7 @@ function rememberPositions(p){
 export function solveGrainContacts(p,dt,previous=null){
   const s=collisionScratch(p),pitch=collisionPitch;
   const {heads,box,seen}=s,count=p.used??p.count;
+  const anchored=i=>p.bound[i]&&(p.supported?.[i]??true);
   let collisionCount=0;
   // First pass recovers time of contact. The static pass follows neighbours
   // displaced by that projection, especially a loose grain between two walls.
@@ -490,12 +609,12 @@ export function solveGrainContacts(p,dt,previous=null){
     }
     const items=s.items,next=s.next;
     for(let i=0;i<count;i++){
-      if(p.bound[i] || !(p.mass[i]>0))continue;
+      if(anchored(i) || !(p.mass[i]>0))continue;
       const idx=i*6;
       for(let z=box[idx+4];z<=box[idx+5];z++)for(let y=box[idx+2];y<=box[idx+3];y++)for(let x=box[idx];x<=box[idx+1];x++){
         for(let l=heads[hash3(x,y,z)];l>=0;l=next[l]){
           const j=items[l];
-          if(seen[j]===i || i===j || (!p.bound[j] && j<i) || (p.bound[j] && p.bond[j]===i))continue;
+          if(seen[j]===i || i===j || (!anchored(j) && j<i))continue;
           seen[j]=i;
           const dx=p.x[i]-p.x[j],dy=p.y[i]-p.y[j],dz=p.z[i]-p.z[j],reach=p.radius[i]+p.radius[j];
           const end2=dx*dx+dy*dy+dz*dz;
@@ -519,7 +638,7 @@ export function solveGrainContacts(p,dt,previous=null){
           }else{const inv=1/Math.sqrt(normal2);nx*=inv;ny*=inv;nz*=inv;}
           const overlap=reach-(dx*nx+dy*ny+dz*nz);
           if(overlap<1e-7)continue;
-          const wi=p.bound[j]?1:p.mass[j]/(p.mass[i]+p.mass[j]),wj=1-wi;
+          const wi=anchored(j)?1:p.mass[j]/(p.mass[i]+p.mass[j]),wj=1-wi;
           const a=wi*overlap,b=wj*overlap;
           p.x[i]+=nx*a;p.y[i]+=ny*a;p.z[i]+=nz*a;
           if(wj){p.x[j]-=nx*b;p.y[j]-=ny*b;p.z[j]-=nz*b;}
@@ -691,10 +810,12 @@ function reconcileFilms(p){
 
 function seat(p,i,j){
   let dx=p.x[i]-p.x[j],dy=p.y[i]-p.y[j],dz=p.z[i]-p.z[j];
-  const d=Math.hypot(dx,dy,dz);
+  const d=Math.hypot(dx,dy,dz),r=p.radius[i]+p.radius[j];
+  if(d>r+contactEpsilon)return;
   if(d<1e-6){dx=points[p.site[j]][0];dy=points[p.site[j]][1];dz=points[p.site[j]][2];}
-  const rest=(p.kind[i]===3?1:.92)*(p.radius[i]+p.radius[j]), scale=rest/(d<1e-6?1:d);
-  p.x[i]=p.x[j]+dx*scale;p.y[i]=p.y[j]+dy*scale;p.z[i]=p.z[j]+dz*scale;p.rest[i]=rest;
+  const separation=d+Math.min(Math.max(0,r-d),.12*Math.min(p.radius[i],p.radius[j]));
+  const scale=separation/(d<1e-6?1:d);
+  p.x[i]=p.x[j]+dx*scale;p.y[i]=p.y[j]+dy*scale;p.z[i]=p.z[j]+dz*scale;p.rest[i]=separation;
 }
 
 export function advanceParticles(w,dt) {
@@ -716,7 +837,7 @@ function evolveDeposit(w){
   const previous=rememberPositions(p);
   const owners=cache.roots;owners.fill(-1);
   for(const a of w.animals)if(a.type==='plant'&&a.energy>0)owners[a.root]=a.id;
-  relaxSubstrate(w);
+  relaxSubstrate(w,cache);
   propagateRoots(w,owners);
   for(let i=0;i<p.used;i++){
     const k=p.site[i], fuel=p.activity[k], q=p.bond[i];
@@ -730,19 +851,19 @@ function evolveDeposit(w){
       p.stats.waterExchange+=absorb+evap;
       continue;
     }
-    if(p.bound[i]){
-      if(p.kind[i]===2 && q>=0 && p.bound[q] && length(p,i,q)<2*(p.radius[i]+p.radius[q])+.22){
+    if(p.bound[i]&&(p.supported?.[i]??true)){
+      if(p.kind[i]===2 && q>=0 && p.bound[q] && length(p,i,q)<=p.radius[i]+p.radius[q]+contactEpsilon){
         seat(p,i,q);
         continue;
       }
       const wet=unit(p.water[i]/Math.max(.00001,.48*p.mass[i]));
       const gap=q>=0?length(p,i,q):Infinity;
       const failureRate=(.017*w.riverFlux[k]+.013*w.sun[k]*wet*(1-wet)+.001*fuel)*(1-c.cohesion)*(.35+1/(1+20*fuel));
-      if(q<0 || !p.bound[q] || gap>1.65*(p.radius[i]+p.radius[q])+.06 || randomUnit(p)<failureRate){
+      if(q<0 || !p.bound[q] || gap>p.radius[i]+p.radius[q]+contactEpsilon || randomUnit(p)<failureRate){
         p.bond[i]=-1;p.bound[i]=0;p.stats.broken++;
         const n=points[k],kick=.016+.09*w.riverFlux[k];
         p.vx[i]=n[0]*kick;p.vy[i]=n[1]*kick;p.vz[i]=n[2]*kick;
-        logEvent(w,'rupture',i,q>=0?q:k,p.mass[i],{reason:gap>1.65*(p.radius[i]+p.radius[q])+.06?'strain':'drying/runoff'});
+        logEvent(w,'rupture',i,q>=0?q:k,p.mass[i],{reason:gap>p.radius[i]+p.radius[q]+contactEpsilon?'strain':'drying/runoff'});
       }else{
         seat(p,i,q);
         // Active producers cement mineral from the touching donor into peripheral
@@ -765,28 +886,29 @@ function evolveDeposit(w){
     const tip=p.bound[p.tip[donor]]?p.tip[donor]:donor;
     const dx=p.x[tip]-p.x[i],dy=p.y[tip]-p.y[i],dz=p.z[tip]-p.z[i],d=Math.hypot(dx,dy,dz);
     const pull=d<2.8 && d>.001 ? (.018*c.moisture + (active?.32:0)*Math.min(.4,p.activity[donor]))/d : 0;
-    p.vx[i]=.74*p.vx[i]+dx*pull;p.vy[i]=.74*p.vy[i]+dy*pull;p.vz[i]=.74*p.vz[i]+dz*pull;
-    p.x[i]+=.5*p.vx[i];p.y[i]+=.5*p.vy[i];p.z[i]+=.5*p.vz[i];
+    p.vx[i]+=dx*pull;p.vy[i]+=dy*pull;p.vz[i]+=dz*pull;
   }
+  settleLooseGrains(p,.5,cache);
   solveGrainContacts(p,.5,previous);
   spatialHash(p);
   for(let i=size;i<p.used;i++){
-    if(p.bound[i])continue;
+    if(p.bound[i]&&(p.supported?.[i]??true))continue;
     const j=contact(p,cache,i);
     if(j<0)continue;
     const donor=p.origin[i],h=p.site[j], affinity=.025+.47*c.cohesion+.15*unit(p.water[j]/Math.max(.001,p.mass[j]))+.43*Math.min(1,8*p.activity[h]);
     if(randomUnit(p)>=affinity)continue;
-    p.bound[i]=1;p.bond[i]=j;p.site[i]=h;p.tip[h]=i;seat(p,i,j);
+    p.bound[i]=1;p.bond[i]=j;p.site[i]=h;p.tip[h]=i;p.rest[i]=length(p,i,j);
     p.stats.captured++;p.stats.capturedMass+=p.mass[i];
     logEvent(w,'capture',i,j,p.mass[i],{producer:owners[h],donorGrain:i,receiverGrain:j,sourceSite:donor,targetSite:h});
   }
   if(p.crossBonds?.length){
     p.crossBonds=p.crossBonds.filter(([i,j])=>{
-      if(p.bound[i] && p.bound[j] && length(p,i,j)<=1.32*(p.radius[i]+p.radius[j]))return true;
+      if(p.bound[i] && p.bound[j] && length(p,i,j)<=p.radius[i]+p.radius[j]+.035*Math.min(p.radius[i],p.radius[j])+contactEpsilon)return true;
       p.sealed[p.site[i]]=0;p.stats.bridgeBreaks=(p.stats.bridgeBreaks??0)+1;
       logEvent(w,'bridge rupture',i,j,p.mass[i],{reason:'endpoints separated'});return false;
     });
   }
+  updateGrainSupport(p);
   advanceCapillaries(p,.5,p.pass%4===0);
   if(p.pass%4===0)surfaceFrames(p);
   for(let k=0;k<size;k++)p.activity[k]*=.72;
@@ -798,25 +920,27 @@ function evolveDeposit(w){
 // follows local water potential; an unsupported dry edge instead opens under
 // mining and recoil. There is no global vertical force. Re-settled material
 // can return to the network. The geodesic address follows its own parcel.
-function relaxSubstrate(w) {
+function relaxSubstrate(w,cache) {
   const p=w.particles,c=p.conditions;
   for(let k=0;k<size;k++){
     const n=points[k],wet=unit(p.water[k]/Math.max(.001,.34*p.mass[k])), activity=p.activity[k];
     const radius=p.radius[k],previous=p.bond[k];
+    if(p.supported&&!p.supported[k])applyGravity(p,cache,k,.5);
     let ax=0,ay=0,az=0,contacts=0,nearest=-1,nearestGap=Infinity,work=activity;
     for(const j of neighbors[k]){
       const dx=p.x[j]-p.x[k],dy=p.y[j]-p.y[k],dz=p.z[j]-p.z[k];
       const d=Math.hypot(dx,dy,dz),radii=radius+p.radius[j];
-      if(d<.00001 || d>1.65*radii+.085)continue;
+      const welded=previous===j||p.bond[j]===k;
+      if(d<.00001 || d>radii+(welded?.035*Math.min(radius,p.radius[j]):contactEpsilon))continue;
       work+=.42*p.activity[j];
-      if(d<nearestGap && j<k){nearest=j;nearestGap=d;}
+      if(d<=radii+contactEpsilon && d<nearestGap && j<k){nearest=j;nearestGap=d;}
       const stress=(d-.98*radii)/d;
       const weight=p.mass[j]/Math.max(.001,p.mass[j]+p.mass[k]);
       const force=.42*stress*weight*(stress>0?c.cohesion*(.24+.76*wet):1);
       ax+=dx*force;ay+=dy*force;az+=dz*force;contacts++;
     }
     const contactBefore=previous>=0;
-    if(previous>=0 && length(p,k,previous)>1.70*(radius+p.radius[previous])+.1){
+    if(previous>=0 && length(p,k,previous)>radius+p.radius[previous]+.035*Math.min(radius,p.radius[previous])+contactEpsilon){
       p.bond[k]=-1;p.bound[k]=0;p.stats.broken++;
       logEvent(w,'rupture',k,previous,p.mass[k],{reason:'substrate strain'});
     }
@@ -930,6 +1054,7 @@ function propagateRoots(w, owners){
     transportTexture(p,donor,i,mass);
     p.mass[donor]-=mass;p.radius[donor]=Math.cbrt(p.mass[donor]/sphereVolume);
     p.mass[i]=mass;p.radius[i]=rad;p.site[i]=k;p.origin[i]=donor;p.kind[i]=2;p.bound[i]=1;p.bond[i]=parent;
+    if(p.supported)p.supported[i]=p.supported[parent];
     const separation=.95*(p.radius[parent]+rad),mult=separation/(Math.hypot(dx,dy,dz)||1);
     p.x[i]=p.x[parent]+dx*mult;p.y[i]=p.y[parent]+dy*mult;p.z[i]=p.z[parent]+dz*mult;p.rest[i]=separation;
     const wet=Math.min(p.water[donor],mass*p.water[donor]/Math.max(.001,p.mass[donor]+mass));

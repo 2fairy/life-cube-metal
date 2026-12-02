@@ -109,7 +109,7 @@ export function renderer(canvas){
   const ctx=canvas.getContext('2d',{alpha:false});
   const raster=document.createElement('canvas'),out=raster.getContext('2d',{alpha:false});
   let image,pixels,depth,ids,pixelWidth=0,pixelHeight=0,ratio=1,ry=1;
-  let latest=null,frame,focus,width,height,scale,clip,backClip,p,cols,rows;
+  let latest=null,frame,focus,width,height,scale,p,cols,rows;
   let familyWorld=null;const families=new Map(),temp={};
   function resize(w,h){
     const sampling=Math.min(.60,820/w,580/h);
@@ -129,7 +129,7 @@ export function renderer(canvas){
     return target;
   }
   function visible(x,y,z,r){
-    return z+r>=backClip&&z-r<=clip&&x+r>=0&&y+r>=0&&x-r<cols&&y-r<rows;
+    return x+r>=0&&y+r>=0&&x-r<cols&&y-r<rows;
   }
   function family(w,b){
     const id=b.lineageId??w.genealogy?.get(b.sourceId)?.lineageId??b.sourceId;
@@ -151,17 +151,16 @@ export function renderer(canvas){
   // same world owner used by the inspector.
   let strata=null,baseInk,baseDepth,baseIds;
   let rememberedWorld,rememberedTime,rememberedRevision,bodyGeometry=[],relicGeometry=[];
-  let reach=24,selectedId=0,gripByCell=new Map(),grainGrips=[];
+  let reach=24,gripByCell=new Map(),grainGrips=[];
   const levels=[16,26,36,47,56];
   function hue(pal,value){return ramps[pal][levels[clamp(Math.round(value),0,4)]];}
   function write(x,y,z,ink,id){
-    if(x<0||y<0||x>=cols||y>=rows||z<backClip||z>clip&&id!==selectedId)return;
+    if(x<0||y<0||x>=cols||y>=rows)return;
     const at=y*cols+x;
     if(z<depth[at])return;
     pixels[at]=ink;ids[at]=id;depth[at]=z;
   }
   function mark(x,y,z,r,ink,id){
-    if(z<backClip||z>clip&&id!==selectedId)return;
     const size=Math.max(1,Math.round(r)),left=Math.round(x-(size-1)*.5),top=Math.round(y-(size-1)*.5);
     for(let j=Math.max(0,top);j<Math.min(rows,top+size);j++)for(let i=Math.max(0,left);i<Math.min(cols,left+size);i++){
       const at=j*cols+i;if(z<depth[at])continue;
@@ -214,7 +213,7 @@ export function renderer(canvas){
       const left=Math.max(0,Math.ceil(cx-half)),right=Math.min(cols-1,Math.floor(cx+half));
       for(let x=left,at=y*cols+left;x<=right;x++,at++){
         const dx=x-cx,z=cz+Math.sqrt(Math.max(0,rr-dy*dy-dx*dx));
-        if(z<depth[at]||z>clip||z<backClip)continue;
+        if(z<depth[at])continue;
         pixels[at]=ink;ids[at]=id;depth[at]=z;
       }
     }
@@ -397,7 +396,14 @@ export function renderer(canvas){
       if(grips)for(const item of grips)contactPad(item,g.points[k],g.parts[k].r,g,ink,id);
     }
   }
-  function sectionDepth(cssScale){return .37+45000/(cssScale*cssScale);}
+  // Test the same owner IDs that drive picking. A hidden cell stays in the
+  // inspector without leaving a marker on the material occluding it.
+  function visiblePart(id,q,r){
+    const l=Math.max(0,Math.floor(q.x-r-1)),right=Math.min(cols-1,Math.ceil(q.x+r+1));
+    const top=Math.max(0,Math.floor(q.y-r-1)),bottom=Math.min(rows-1,Math.ceil(q.y+r+1));
+    for(let y=top;y<=bottom;y++)for(let x=l,at=y*cols+l;x<=right;x++,at++)if(ids[at]===id)return true;
+    return false;
+  }
   function ring(x,y,r){
     ctx.save();ctx.setTransform(canvas.width/width,0,0,canvas.height/height,0,0);
     for(const [color,weight] of [['rgba(4,8,7,.87)',3],['rgba(252,237,192,.94)',1]]){
@@ -437,25 +443,11 @@ export function renderer(canvas){
   function draw(w,basis,cssScale,wid,hei,now,objects,selection,layer='terrain',zoom=1,centre=null,selectedCell=0,interactive=false){
     latest=w;frame=basis;focus=centre??ORIGIN;width=wid;height=hei;p=w.particles;
     resize(width,height);scale=cssScale*ratio;reach=extents.get(w)??RADIUS;
-    clip=centre?sectionDepth(cssScale)*scale:Infinity;
-    backClip=centre?-(.68+54000/(cssScale*cssScale))*scale:-Infinity;
-    selectedId=0;
-    if(centre&&selection?.id&&zoom>1.15){
-      const parts=bodyParts(selection),idx=clamp(selectedCell|0,0,parts.length-1),bi=w.animals.indexOf(selection);
-      if(bi>=0){
-        selectedId=-1-bi*32-idx;
-        const q=project(...partPosition(w,selection,idx,parts));
-        // A section through the near edge exposes the selected cell while
-        // retaining the surrounding contact neighbourhood.
-        const t=clamp((zoom-1.15)/1.85,0,1),blend=t*t*(3-2*t);
-        clip=clip*(1-blend)+Math.min(clip,q.z+parts[idx].r*scale*.65)*blend;
-      }
-    }
     if(familyWorld!==w){families.clear();familyWorld=w;}
     if(rememberedWorld!==w||rememberedTime!==w.time||rememberedRevision!==w.revision){
       bodyGeometry=[];relicGeometry=[];prepareGrips(w);rememberedWorld=w;rememberedTime=w.time;rememberedRevision=w.revision;
     }
-    const state=[p,p?.revision,p?.stats?.meniscusWater,scale,...frame[0],...frame[2],...focus,clip,backClip,layer,layer==='terrain'?0:w.time];
+    const state=[p,p?.revision,p?.stats?.meniscusWater,scale,...frame[0],...frame[2],...focus,layer,layer==='terrain'?0:w.time];
     if(strata&&strata.every((v,i)=>v===state[i])){
       pixels.set(baseInk);depth.set(baseDepth);ids.set(baseIds);
     }else{
@@ -478,7 +470,9 @@ export function renderer(canvas){
     if(selection?.id||selection?.sourceId){
       const parts=selection.parts??bodyParts(selection),idx=clamp(selectedCell|0,0,parts.length-1);
       const point=partPosition(w,selection,idx,parts),q=project(...point);
-      if(visible(q.x,q.y,q.z,parts[idx].r*scale))ring(q.x/ratio,q.y/ry,Math.max(7,parts[idx].r*cssScale+4));
+      const i=selection.sourceId?w.remains.indexOf(selection):w.animals.indexOf(selection);
+      const slot=selection.sourceId?w.animals.length+i:i;
+      if(i>=0&&visiblePart(-1-slot*32-idx,q,parts[idx].r*scale))ring(q.x/ratio,q.y/ry,Math.max(7,parts[idx].r*cssScale+4));
     }
     draw.stats={raster:[cols,rows],materialTones:levels.length};
   }
@@ -497,7 +491,7 @@ export function renderer(canvas){
   draw.pick=(x,y)=>draw.pickCell(x,y)?.body??null;
   draw.bodyPoint=(w,b,index=0)=>partPosition(w,b,index);
   draw.sitePoint=(w,x,y)=>vec(sitePosition(w,cell(x/RADIUS,y/LAT)));
-  draw.sectionDepth=sectionDepth;
+  draw.sectionDepth=()=>Infinity;
   draw.siteAt=(x,y)=>{
     const id=hit(x,y);if(!id)return null;
     const b=cellHit(id);

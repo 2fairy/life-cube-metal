@@ -1,8 +1,9 @@
 import {advanceLivingNetwork} from './living-network.js';
-import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact} from './particle-world.js?v=pixel-world';
+import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact} from './particle-world.js?v=ground-contact';
 import {points,neighbors,size,cell,area,dot} from './surface.js?v=geodesic2';
 import {bodyParts,cellRadius,attachCell,solveContacts} from './body.js';
-import {resolveVolumeContacts} from './volume-contacts.js';
+import {resolveVolumeContacts,groundSurfaceIndex} from './volume-contacts.js?v=ground-contact';
+import {settleRemains} from './remains-settling.js';
 import {prepareSurfaceCrawl,crawlOnSurface,applySurfaceReactions} from './surface-crawl.js';
 import {founderSites} from './habitats.js';
 import {emptyDiet,absorbAtRoot,forageAtRest,gatherCompost,deliverCompost,feedOnContact} from './nutrition.js';
@@ -724,11 +725,13 @@ export function step(w,dt){
     release(w,b);w.sediment+=b.load;return false;
   });
   if(!w.particles)w.animals.push(...young);
+  const shellGround=w.particles&&w.remains.length?groundSurfaceIndex(w):null;
   w.remains=w.remains.filter(r=>{
     const released=Math.min(r.amount,dt*.068*Math.sqrt(r.cells));
     traceTransfer(w,`remains:${r.sourceId}`,`detritus:${r.k}`,released,r.amount,
       'remains_decay',r.k,r.sourceId);
     r.amount-=released;r.fraction=r.amount/(CELL_MASS*r.cells);w.detritus[r.k]+=released;
+    if(shellGround&&r.amount>0)settleRemains(w,r,shellGround,dt);
     return r.amount>0;
   });
   // Visit interleaved cells in a coprime permutation, with no latitude sweep.

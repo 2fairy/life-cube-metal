@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#080a09"><title>Живой атлас</title><link rel="icon" href="data:,"><link rel="stylesheet" href="screen.css?v=pixel-world"><link rel="stylesheet" href="timeline.css"></head>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#080a09"><title>Живой атлас</title><link rel="icon" href="data:,"><link rel="stylesheet" href="screen.css?v=ground-contact"><link rel="stylesheet" href="timeline.css"></head>
 <body><main><canvas id="planet" tabindex="0" aria-label="Объёмный мир. Перетаскивание и стрелки вращают мир. Колесо и кнопки меняют масштаб. Enter выбирает объект в центре."></canvas>
 <header><div class="brand"><i aria-hidden="true">◉</i><h1>Живой атлас</h1></div><div class="playback"><span id="clock">0:00</span><button id="pause">Пауза</button><select id="speed" aria-label="Скорость симуляции"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option><option value="epochs">Столетия</option></select><button id="new" aria-haspopup="dialog">Новый мир</button></div></header>
 <nav class="rail" aria-label="Инструменты наблюдателя">
@@ -43,10 +43,11 @@
 </dialog></main>
 <script type="importmap">
 {"imports":{
-  "./world.js?v=geodesic2":"./world.js?v=pixel-world",
-  "./particle-world.js":"./particle-world.js?v=pixel-world",
-  "./starter-deposit.js":"./starter-deposit.js?v=pixel-world",
-  "./particle-view.js":"./particle-view.js?v=pixel-world"
+  "./world.js?v=geodesic2":"./world.js?v=ground-contact",
+  "./particle-world.js":"./particle-world.js?v=ground-contact",
+  "./starter-deposit.js":"./starter-deposit.js?v=ground-contact",
+  "./volume-contacts.js":"./volume-contacts.js?v=ground-contact",
+  "./particle-view.js":"./particle-view.js?v=ground-contact"
 }}
 </script>
-<script type="module" src="screen.js?v=pixel-world"></script></body></html>
+<script type="module" src="screen.js?v=ground-contact"></script></body></html>

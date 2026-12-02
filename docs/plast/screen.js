@@ -73,7 +73,7 @@ function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
 function startEpoch(){
   if(epochWorker)return;
   paused=false;acc=0;playLabel();
-  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=pixel-world',import.meta.url),{type:'module'});
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=ground-contact',import.meta.url),{type:'module'});
   $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
   worker.onmessage=({data})=>{
     if(worker!==epochWorker)return;
@@ -635,7 +635,7 @@ function dispatchClock(){
   if(ticks<Math.max(1,Math.floor(speed*interval/clockStep))||liveClock?.busy)return;
   if(!liveClock){
     let worker;
-    try{worker=new Worker(new URL('./epoch-worker.js?v=pixel-world',import.meta.url),{type:'module'});}
+    try{worker=new Worker(new URL('./epoch-worker.js?v=ground-contact',import.meta.url),{type:'module'});}
     catch{clockDisabled=true;return;}
     const session=liveClock={worker,busy:false,source:null,trace:null};
     worker.onmessage=({data})=>{

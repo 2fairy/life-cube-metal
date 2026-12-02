@@ -178,10 +178,9 @@ export function depositStarterBed(w,p,random){
   for(let i=size;i<p.used;i++){
     const k=Math.floor(random()*size),r=(.045+.25*random()**2)*scale/17;
     const theta=tau*random(),jitter=.32*(random()-.5);
-    const d=p.radius[k]+r+.12*random();
-    p.x[i]=p.x[k]+d*p.bedX[k]+jitter*Math.cos(theta);
-    p.y[i]=p.y[k]+d*p.bedY[k]+jitter*Math.sin(theta);
-    p.z[i]=p.z[k]+d*p.bedZ[k];
+    const turn=jitter*(1+random()),dx=p.bedX[k]+turn*Math.cos(theta),dy=p.bedY[k]+turn*Math.sin(theta),dz=p.bedZ[k];
+    const d=(p.radius[k]+r)/Math.hypot(dx,dy,dz);
+    p.x[i]=p.x[k]+d*dx;p.y[i]=p.y[k]+d*dy;p.z[i]=p.z[k]+d*dz;
     p.radius[i]=r;p.mass[i]=ball*r**3;p.fineMass[i]=p.mass[i]*(.55+.41*random());
     p.site[i]=p.origin[i]=k;p.kind[i]=1;
   }
