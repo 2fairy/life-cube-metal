@@ -1,5 +1,5 @@
 import {bodyFrame,bodyPosition} from './particle-world.js?v=ground-contact';
-import {nearestGroundSurface} from './volume-contacts.js?v=ground-contact';
+import {nearestGroundSurface} from './volume-contacts.js?v=gel-1';
 
 // Dead tissue keeps its last rigid pose. As the shell shrinks, its contact
 // envelope shrinks too. Take bounded steps towards the nearest solid face.

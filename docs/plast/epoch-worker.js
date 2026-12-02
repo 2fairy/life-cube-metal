@@ -1,9 +1,15 @@
-import {step} from './world.js?v=cycles-3';
+import {prepareWaterView} from './water-view.js';
+import {step} from './world.js?v=gel-1';
 
-let world, seen, running=false, horizon, lastProgress;
+let world, seen, running=false, horizon, lastProgress, needWater=false;
+function postSnapshot(message){
+  const water=needWater&&world.particles?prepareWaterView(world):null;
+  const transfer=water?[water.vertices.buffer,water.faces.buffer,water.streams.buffer,water.poreXYZ.buffer,water.poreCarrier.buffer]:[];
+  self.postMessage({...message,world,water},transfer);
+}
 function finish(reason,event=null){
   running=false;
-  self.postMessage({reason,eventId:event?.id,world});
+  postSnapshot({reason,eventId:event?.id});
   world=null;
 }
 function advance(){
@@ -30,15 +36,16 @@ self.onmessage=({data})=>{
   // Keep the authoritative world here across clock batches; clone only the
   // completed snapshots the observer can actually display.
   if(data.kind==='clock'){
+    needWater=!!data.needWater;
     if(data.world)world=data.world;
     const began=performance.now();let ticks=0;
     do{
       step(world,.125);ticks++;
     }while(ticks<data.ticks && performance.now()-began<(data.budget??120));
-    self.postMessage({kind:'clock',ticks,world});
+    postSnapshot({kind:'clock',ticks});
     return;
   }
   if(data.pause){if(running)finish('pause');return;}
-  world=data.world;running=true;seen=world.events.at(-1)?.id??0;
+  needWater=!!data.needWater;world=data.world;running=true;seen=world.events.at(-1)?.id??0;
   horizon=world.time+100*world.orbit.year;lastProgress=performance.now();advance();
 };

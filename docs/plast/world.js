@@ -1,8 +1,9 @@
+import {advanceColonyGel} from './colony-gel.js';
 import {advanceLivingNetwork} from './living-network.js?v=cycles-3';
 import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact,rootExchangeSite} from './particle-world.js?v=cycles-1';
 import {points,neighbors,size,cell,area,dot} from './surface.js?v=geodesic2';
 import {bodyParts,cellRadius,attachCell,solveContacts} from './body.js';
-import {resolveVolumeContacts,groundSurfaceIndex} from './volume-contacts.js?v=ground-contact';
+import {resolveVolumeContacts,groundSurfaceIndex} from './volume-contacts.js?v=gel-1';
 import {settleRemains} from './remains-settling.js';
 import {prepareSurfaceCrawl,crawlOnSurface,applySurfaceReactions} from './surface-crawl.js';
 import {founderSites} from './habitats.js';
@@ -868,5 +869,6 @@ export function step(w,dt){
     }
   }
   advanceLivingNetwork(w,dt);
+  advanceColonyGel(w,dt);
   finishChronicleStep(w);
 }

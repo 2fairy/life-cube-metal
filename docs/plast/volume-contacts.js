@@ -101,10 +101,10 @@ export function groundSurfaceIndex(w){
   }
   return entry.index;
 }
-export function nearestGroundSurface(index,c,range=4){
+export function nearestGroundSurface(index,c,range=4,includeLoose=false){
   let best=null,smallest=range;
   function consider(q){
-    if(!q.ground)return;
+    if(!q||(!includeLoose&&!q.ground))return;
     const x=q.x-c.x,y=q.y-c.y,z=q.z-c.z,limit=q.r+c.r+smallest;
     const d2=x*x+y*y+z*z;
     if(d2>=limit*limit)return;
@@ -113,7 +113,7 @@ export function nearestGroundSurface(index,c,range=4){
     smallest=gap;best={id:q.id,x:q.x,y:q.y,z:q.z,r:q.r,gap,distance};
   }
   if(!Number.isFinite(range)){
-    for(const q of index.groundGrains)consider(q);
+    for(const q of includeLoose?index.grains:index.groundGrains)consider(q);
     return best;
   }
   for(const group of index.groups){

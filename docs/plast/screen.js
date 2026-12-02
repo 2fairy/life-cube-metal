@@ -7,6 +7,7 @@ import {mountTimeline} from './timeline.js';
 import {describeDiet,rootLight,habitat,LAT,sample,RADIUS,clamp,createWorld,step} from './world.js?v=geodesic2';
 import {renderer,viewScale} from './particle-view.js';
 import {bodyParts} from './body.js';
+import {attachWaterView,strongestSurfaceStream} from './water-view.js';
 import {axes} from './orbit-camera.js';
 import {openingView,tissueView,contactField,bodyView} from './observer-view.js';
 const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),touches=new Map();
@@ -68,17 +69,18 @@ function focusSite(site,level,orbit){
   travelTo(site.point??render.sitePoint(w,site.x,site.y)??[0,0,0],level,orbit);
 }
 function playLabel(){ $('pause').textContent=paused?'Продолжить':'Пауза'; }
+const displaysWater=()=>['terrain','rivers'].includes($('layer').value);
 function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
 function startEpoch(){
   if(epochWorker)return;
   paused=false;acc=0;playLabel();
-  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=cycles-3',import.meta.url),{type:'module'});
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=gel-1',import.meta.url),{type:'module'});
   $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
   worker.onmessage=({data})=>{
     if(worker!==epochWorker)return;
     if(!data.world){$('hint').textContent='До события · год '+Math.floor(data.time/w.orbit.year)+' · '+when(data.time);return;}
     const focusId=selection?.id,followId=followed?.id;
-    w=data.world;stopEpoch();acc=0;
+    w=data.world;attachWaterView(w,data.water);stopEpoch();acc=0;
     paused=data.reason!=='pause'||speed===0;
     if(focusId){
       selection=w.animals.find(b=>b.id===focusId)??(lineRoot?followDescendant(w,lineRoot):w.remains.find(r=>r.sourceId===focusId));
@@ -100,7 +102,7 @@ function startEpoch(){
     stopEpoch();paused=true;playLabel();$('hint').hidden=false;
     $('hint').textContent='Расчёт остановлен. Последнее состояние на карте: '+when(w.time)+'. '+e.message;
   };
-  worker.postMessage({world:w});
+  worker.postMessage({world:w,needWater:displaysWater()});
 }
 function showEvent(event,auto=false){
   if(!event)return;
@@ -160,7 +162,7 @@ $('measure').onclick=()=>{closePanel();measuring=true;$('hint').textContent='В�
 function mapKey(){
   const layer=$('layer').value;
   $('ramp').hidden=layer==='terrain'||layer==='rivers';
-  $('findRiver').hidden=layer!=='rivers';
+  $('findRiver').hidden=layer!=='rivers'&&layer!=='terrain';
   $('ramp').style.background=layer==='core'?'linear-gradient(90deg,#ebdeb5,#9e3324)':layer==='sun'?'linear-gradient(90deg,#3d4d6e,#facd4f)':layer==='heat'?'linear-gradient(90deg,#3d82c9,#ebab42)':layer==='cloud'?'linear-gradient(90deg,#4278ad,#e8ebf2)':layer==='food'?'linear-gradient(90deg,#e1e8cc,#2e8561)':'linear-gradient(90deg,#e3dbba,#574029)';
   $('mapKey').textContent={core:'От светлого к красному — интенсивность нагрева недр, от 0 до 1.',rivers:'Синий показывает участки стока в геодезическом слое среды.',terrain:'Светлые песчинки показывают запас пищи в охристом грунте, синий — воду. Цветные точки — клетки родственных семейств.',sun:'От ночи к полудню · 0–100% прямого света',heat:'От прохлады к теплу · шкала 0–36 °C модели',cloud:'От ясного неба к облачному · 0–100%',food:'От бледного к зелёному · 0–8 и более единиц питания на участок',organic:'От светлого к тёмному · 0–4 и более единиц перегноя на участок'}[layer];
 }
@@ -238,9 +240,15 @@ function draw(now,interactive){
     if(next){selectedCell=0;selection=followed=next;}
     else{selection={text:'Ветвь №'+lineRoot+' угасла. Живых потомков не осталось.'};followed=null;lineRoot=null;}
   }
+  const gel=selectedGel();
   if(selection?.site){
+    if(gel){
+      const site=selection.site,d=points[gel.site];
+      site.point=[gel.x,gel.y,gel.z];site.grain=gel.grain;
+      site.x=RADIUS*Math.atan2(d[0],d[2]);site.y=LAT*Math.asin(d[1]);
+    }
     const grain=selection.site.grain;
-    if(Number.isInteger(grain) && !selection.site.thread&&!selection.site.patch){
+    if(Number.isInteger(grain) && !selection.site.thread&&!selection.site.patch&&!selection.site.gel&&!selection.site.stream){
       const k=w.particles.site[grain],n=points[k];
       selection.site.x=RADIUS*Math.atan2(n[0],n[2]);selection.site.y=LAT*Math.asin(n[1]);
     }
@@ -271,10 +279,18 @@ function draw(now,interactive){
       (zoom>=2?'\nЯчейка '+addressLabel(addressAt(x/RADIUS,y/LAT)):'');
   }
   const patch=selection?.site?.patch?w.livingNetwork?.patches?.find(p=>p.id===selection.site.patch):null;
-  const builders=patch?.builders??[];
+  const builders=gel?gelBuilders(gel):patch?.builders??[];
   $('builder').hidden=!builders.length;
   if(builders.length)$('builder').disabled=!builders.some(b=>w.animals.some(a=>a.id===b.bodyId&&b.cell<a.cells));
-  if(selection?.site?.patch){
+  if(selection?.site?.gel){
+    $('inspect').textContent=gel?'Слизь · шарик №'+gel.id+' · семейство №'+gel.family+
+      '\nСухая масса '+measureStock(gel.mass)+' · вода '+measureStock(gel.water)+
+      ' · клетка '+(gel.cell+1)+' особи №'+gel.ownerId+'\n'+gelGroupText(gel):
+      'Шарик №'+selection.site.gel+' больше не существует отдельно';
+  }else if(selection?.site?.stream){
+    const from=selection.site.stream.i,to=selection.site.stream.j,flux=w.riverTo[from]===to?w.riverFlux[from]:0;
+    $('inspect').textContent='Русло '+from+' → '+to+' · расход '+number2(flux)+' ед./с\n'+$('inspect').textContent;
+  }else if(selection?.site?.patch){
     $('inspect').textContent=patch?'Перепонка №'+patch.id+' · семейство №'+patch.family+' · продуцент №'+patch.ownerId+
       '\nМасса ткани '+number2(patch.mass)+' · прогиб '+number2(patch.foldDepth??0)+
       (builders.length?' · клеток-строителей '+builders.length:''):
@@ -291,8 +307,8 @@ function draw(now,interactive){
   }
   $('material').hidden=!selection?.site;
   if(selection?.site){
-    const payments=builders.length?'Ткань при образовании получила '+number2(builders.reduce((m,b)=>m+b.amount,0))+
-      ' ед. Вклад клеток — '+builders.slice(0,5).map(b=>'№'+b.bodyId+' ('+(b.cell+1)+') — '+b.amount.toLocaleString('ru-RU',{maximumSignificantDigits:2})).join(', ')+
+    const payments=builders.length?(gel?'В веществе шарика осталось ':'Ткань при образовании получила ')+number2(builders.reduce((m,b)=>m+b.amount,0))+
+      ' ед. Вклад клеток — '+builders.slice(0,5).map(b=>'№'+b.bodyId+' ('+(b.cell==null?'ячейка неизвестна':b.cell+1)+') — '+b.amount.toLocaleString('ru-RU',{maximumSignificantDigits:2})).join(', ')+
       (builders.length>5?' и ещё '+(builders.length-5):'')+'.\n':'';
     $('material').querySelector('p').textContent=payments+(selection.traceText??'');
   }
@@ -317,6 +333,8 @@ function draw(now,interactive){
   const merger=w.lastMerger;
   $('socialEvent').textContent=merger && w.time-merger.time<9?'Объединение '+merger.ids.map(id=>'№'+id).join(' и ')+' → №'+merger.id:'';
   $('socialEvent').hidden=!$('socialEvent').textContent;
+  const necks=w.colonyGel?.necks??[];
+  $('gelCount').textContent=format(necks.length);$('findGel').disabled=!necks.length;
   const patches=w.livingNetwork?.patches??[];
   $('tissueCount').textContent=format(patches.length);$('findTissue').disabled=!patches.length;
   $('groupCount').textContent=w.groups.length;
@@ -326,7 +344,7 @@ function draw(now,interactive){
   $('count').textContent=format(w.animals.length)+' особей';
   $('cycle').textContent=multi+' многоклеточных · родилось '+format(w.births)+' · погибло '+format(w.deaths);
   }
-  if($('layer').value==='rivers')$('findRiver').disabled=!w.riverTo.some((to,k)=>to>=0&&w.riverFlux[k]>.002);
+  if(panel==='environment'&&!$('findRiver').hidden)$('findRiver').disabled=!w.riverTo.some((to,k)=>to>=0&&w.riverFlux[k]>.002);
   const orbit=w.orbit;
   $('orbiter').style.left=(50+50*(orbit.ox+orbit.e))+'%';$('orbiter').style.top=(50-50*orbit.oy)+'%';
   $('orbitData').textContent='Расстояние '+orbit.distance.toFixed(2)+' от средней дистанции · поток '+Math.round(100*orbit.flux)+'%';
@@ -339,15 +357,59 @@ function draw(now,interactive){
   $('production').textContent=format(w.photosynthesis);$('pasture').textContent=format(w.grazed);$('return').textContent=format(w.recycled);
 
 }
-$('findRiver').onclick=()=>{
-  let best=-1;
-  for(let k=0;k<w.riverFlux.length;k++) {
-    if(w.riverTo[k]>=0 && (best<0 || w.riverFlux[k]>w.riverFlux[best]))best=k;
+function facePoint(point){
+  const [x,y,z]=point;
+  return {lon:Math.atan2(x,z),lat:Math.atan2(y,Math.hypot(x,z))};
+}
+function selectedGel(){
+  const id=selection?.site?.gel;
+  return id?w.colonyGel?.beads.find(b=>b.id===id):null;
+}
+let sampledBeads,sampledClump,sampledGroupText;
+function gelGroupText(bead){
+  const beads=w.colonyGel.beads;
+  if(sampledBeads===beads&&sampledClump===bead.clump)return sampledGroupText;
+  const builders=new Set();let count=0;
+  for(const b of beads)if(b.clump===bead.clump){
+    count++;
+    for(const id of Object.keys(b.builders))builders.add(id);
   }
-  if(best<0)return;
-  const [x,y,z]=points[best];
-  selection={site:{x:Math.atan2(x,z)*RADIUS,y:Math.asin(y)*LAT}};focusSite(selection.site,maxZoom);
-  closePanel();canvas.focus();
+  sampledBeads=beads;sampledClump=bead.clump;
+  sampledGroupText='В сгустке шариков: '+count+' · организмов-строителей: '+builders.size;
+  return sampledGroupText;
+}
+function gelBuilders(bead){
+  return Object.entries(bead.builders).map(([id,amount])=>({bodyId:Number(id),cell:Number(id)===bead.ownerId?bead.cell:null,amount}));
+}
+$('findRiver').onclick=()=>{
+  const stream=strongestSurfaceStream(w);
+  if(!stream){$('hint').textContent='Сейчас на поверхности нет русла с потоком воды.';$('hint').hidden=false;return;}
+  const point=stream.path[Math.floor(stream.path.length/2)],d=points[stream.i];
+  const site={point,x:RADIUS*Math.atan2(d[0],d[2]),y:LAT*Math.asin(d[1]),stream:{i:stream.i,j:stream.j}};
+  selection={site};lineRoot=null;focusSite(site,maxZoom,facePoint(point));closePanel();canvas.focus();
+};
+$('findGel').onclick=()=>{
+  const g=w.colonyGel;if(!g?.necks.length)return;
+  const groups=new Map();
+  for(const b of g.beads){
+    const group=groups.get(b.clump)??{n:0,mass:0,bead:b};
+    group.n++;group.mass+=b.mass;
+    if(Math.hypot(b.x,b.y,b.z)>Math.hypot(group.bead.x,group.bead.y,group.bead.z))group.bead=b;
+    groups.set(b.clump,group);
+  }
+  let best;
+  for(const entry of groups.values())if(entry.n>1&&(!best||entry.mass>best.mass))best=entry;
+  if(!best)return;
+  const current=render.visibleGel();
+  let b=current?.bead??best.bead,point=current?.point??[b.x,b.y,b.z];
+  const orbit=current?{lon,lat}:facePoint(point);
+  // Expose the true foreground at the destination before choosing the bead.
+  render(w,axes(orbit.lon,orbit.lat),viewScale(maxZoom,width,height,w),width,height,
+    performance.now(),w.animals,null,$('layer').value,maxZoom,point);
+  const exposed=render.visibleGel();
+  if(exposed){b=exposed.bead;point=exposed.point;}
+  const d=points[b.site],site={point,x:RADIUS*Math.atan2(d[0],d[2]),y:LAT*Math.asin(d[1]),grain:b.grain,gel:b.id};
+  selection={site};lineRoot=null;focusSite(site,maxZoom,orbit);closePanel();canvas.focus();
 };
 // The observer locates an existing, connected part of the best-developed
 // organism. This affects the camera alone; the tissue already exists.
@@ -429,6 +491,7 @@ $('findTissue').onclick=()=>{
   selection={site};lineRoot=null;focusSite(site,maxZoom,orbit);closePanel();canvas.focus();
 };
 const processName={capture:'Захват зерна',rupture:'Разрыв связи',accretion:'Перенос минерала',sprout:'Рост минеральной ветви',bridge:'Замыкание перемычки','bridge rupture':'Разрыв перемычки'};
+const measureStock=v=>v.toLocaleString('ru-RU',{maximumSignificantDigits:3});
 const number2=v=>v.toLocaleString('ru-RU',{maximumFractionDigits:2});
 let shownGrainEvent=null;
 function particleHistory(){
@@ -559,10 +622,11 @@ function inspect(s){
 }
 $('builder').onclick=()=>{
   const patch=w.livingNetwork?.patches.find(p=>p.id===selection?.site?.patch);
-  const rows=(patch?.builders??[]).slice().sort((a,b)=>b.amount-a.amount);
+  const bead=selectedGel();
+  const rows=(bead?gelBuilders(bead):patch?.builders??[]).slice().sort((a,b)=>b.amount-a.amount);
   for(const row of rows){
     const cell=w.animals.find(b=>b.id===row.bodyId&&row.cell<b.cells);
-    if(cell){lineRoot=null;focusBody(cell,maxZoom,row.cell);break;}
+    if(cell){lineRoot=null;focusBody(cell,maxZoom,row.cell??0);break;}
   }
 };
 $('cellFocus').onclick=()=>{if(selection?.id)focusBody(selection,maxZoom,selectedCell);};
@@ -647,7 +711,7 @@ function dispatchClock(){
   if(ticks<Math.max(1,Math.floor(speed*interval/clockStep))||liveClock?.busy)return;
   if(!liveClock){
     let worker;
-    try{worker=new Worker(new URL('./epoch-worker.js?v=cycles-3',import.meta.url),{type:'module'});}
+    try{worker=new Worker(new URL('./epoch-worker.js?v=gel-1',import.meta.url),{type:'module'});}
     catch{clockDisabled=true;return;}
     const session=liveClock={worker,busy:false,source:null,trace:null};
     worker.onmessage=({data})=>{
@@ -656,14 +720,18 @@ function dispatchClock(){
         closeLiveClock();acc=0;return;
       }
       acc=Math.max(0,acc-data.ticks*clockStep);
-      replaceClockWorld(data.world);
+      attachWaterView(data.world,data.water);replaceClockWorld(data.world);
       session.busy=false;session.source=w;session.trace=w.materialTrace;
     };
     worker.onerror=()=>{if(session===liveClock){closeLiveClock();clockDisabled=true;}};
   }
   const session=liveClock,initial=session.source===null;
   session.busy=true;session.source=w;session.trace=w.materialTrace;
-  const message={kind:'clock',ticks,budget:largeWorld?420:120};
+  const needWater=displaysWater();
+  // A complete liquid boundary costs one fixed preparation per snapshot.
+  // At fast clocks amortize it over more exact 1/8-second physics steps.
+  const budget=largeWorld?420:needWater&&speed>=8?340:120;
+  const message={kind:'clock',ticks,budget,needWater};
   if(initial)message.world=w;
   session.worker.postMessage(message);
 }
@@ -769,11 +837,15 @@ export function readObservation(){
     mix(patch.id);mix(patch.mass);mix(patch.foldDepth??0);
     for(const node of [patch.center,...(patch.edgeMids??[])])if(node){mix(node.x);mix(node.y);mix(node.z);}
   }
+  for(const b of w.colonyGel?.beads??[]){mix(b.id);mix(b.x);mix(b.y);mix(b.z);mix(b.mass);mix(b.water);}
+  for(const e of w.colonyGel?.necks??[]){mix(e.a);mix(e.b);mix(e.mass);mix(e.water);}
+  for(const v of w.surfaceWater??[])mix(v);
+  mix(w.freeWater);
   const picked=selection?.site?.patch?w.livingNetwork?.patches.find(f=>f.id===selection.site.patch):null;
   return {shape:w.smallStart?w.shape:'atlas',smallStart:!!w.smallStart,availableFood:w.food.reduce((n,v)=>n+v,0),contactField:groundView,sheetAtSelection:selection?.site?.selectionFacts??null,
     patchBuilders:picked?.builders??[],seed:w.seed,time:w.time,initialPopulation:w.history[0]?.total,founders:w.inoculum?.founders??w.history[0]?.total,
     population:w.animals.length,births:w.births,deaths:w.deaths,checksum:checksum>>>0,
-    grains:p.used??p.mass.length,raster:render.stats,contacts:w.contactStats,conditions:{...p.conditions},stats:{...p.stats,currentBridges:p.crossBonds?.length??0,filaments:w.livingNetwork?.segments.length??0,
+    grains:p.used??p.mass.length,raster:render.stats,contacts:w.contactStats,conditions:{...p.conditions},selectedSite:selection?.site??null,gel:{beads:w.colonyGel?.beads.length??0,necks:w.colonyGel?.necks.length??0,mass:w.colonyGel?.mass??0,paid:w.colonyGel?.invested??0,returned:w.colonyGel?.returned??0},stats:{...p.stats,currentBridges:p.crossBonds?.length??0,filaments:w.livingNetwork?.segments.length??0,
       patches:w.livingNetwork?.patches?.length??0,filamentMass:w.livingNetwork?.mass??0,filamentRuptures:w.livingNetwork?.strainBreaks??0},
     ...readCameraObservation(),paused};
 }

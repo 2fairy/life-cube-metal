@@ -16,7 +16,7 @@
 <button id="findWater"><span>Водные</span><b id="water"></b> ›</button>
 <button id="findShore"><span>Береговые</span><b id="shore"></b> ›</button>
 <button id="findSoil"><span>Наземные</span><b id="soil"></b> ›</button>
-</div><button id="findContact">Ползущие соседи ↗</button><button id="findSwimmer">Водный обитатель <b id="swimmers"></b> ↗</button><button id="findBody">Многоклеточное тело <b id="bodyCount"></b> ↗</button><button id="findTissue" disabled>Живая перепонка <b id="tissueCount">0</b> ↗</button><button id="findGroup">Наблюдать группу <b id="groupCount"></b> ↗</button><small id="socialEvent" hidden></small><details class="symbols"><summary>Цвет и материал</summary><ul id="symbolKey"><li><i class="mineral"></i>Минерал</li><li><i class="foodGrain"></i>Запас пищи</li><li><i class="water"></i>Вода</li><li><i class="family"></i>Семейства клеток</li></ul></details></section>
+</div><button id="findContact">Ползущие соседи ↗</button><button id="findSwimmer">Водный обитатель <b id="swimmers"></b> ↗</button><button id="findBody">Многоклеточное тело <b id="bodyCount"></b> ↗</button><button id="findGel" disabled>Общая слизь <b id="gelCount">0</b> ↗</button><button id="findTissue" disabled>Живая перепонка <b id="tissueCount">0</b> ↗</button><button id="findGroup">Наблюдать группу <b id="groupCount"></b> ↗</button><small id="socialEvent" hidden></small><details class="symbols"><summary>Цвет и материал</summary><ul id="symbolKey"><li><i class="mineral"></i>Минерал</li><li><i class="foodGrain"></i>Запас пищи</li><li><i class="water"></i>Вода</li><li><i class="family"></i>Семейства клеток</li></ul></details></section>
 <section id="environment" hidden><button id="initialSettings" aria-haspopup="dialog">Условия мира · <span id="seedLabel"></span> ↗</button><label for="layer">Окраска вещества</label><select id="layer"><option value="terrain">Рельеф и вода</option><option value="rivers">Реки и сток</option><option value="core">Тепло недр</option><option value="sun">Солнечный свет</option><option value="heat">Температура</option><option value="cloud">Облачность</option><option value="food">Доступное питание</option><option value="organic">Перегной</option></select><div id="ramp" hidden></div><p id="mapKey"></p><button id="findRiver" hidden>Найти русло</button><button id="measure">Выбрать участок</button><h3>Солнечная система</h3><div class="system"><div class="orbit" aria-hidden="true"><i></i><b id="orbiter"></b></div><div><strong>Одна звезда · одна планета</strong><small id="orbitData"></small></div></div><small>Оборот вокруг оси — 88 с, год — 660 с симуляции. Наклон оси — 23°.</small><h3>Круговорот вещества</h3><dl><div><dt>Питание на старте</dt><dd id="foodInitial"></dd></div><div><dt>Доступно сейчас</dt><dd id="foodCurrent"></dd></div><div><dt>Усвоили растения</dt><dd id="production"></dd></div><div><dt>Съедено растений</dt><dd id="pasture"></dd></div><div><dt>Возвращено в грунт</dt><dd id="return"></dd></div></dl><small>Условные единицы вещества с начала запуска</small><h3>Минеральная основа</h3><dl id="depositTotals"></dl></section><section id="history" hidden><div id="timeline"></div><h3>Изменения вещества</h3><div id="grainEvents"></div><h3>События на карте</h3><div id="events"></div></section></aside>
 <div id="readout" hidden><p id="inspect"></p><details id="heritage" hidden><summary>Родословная</summary><p></p></details><details id="material" hidden><summary>Путь вещества</summary><p></p></details><button id="builder" hidden>К клетке-строителю</button><button id="cellFocus" hidden>К клетке</button><button id="nextCell" hidden>Следующая клетка</button><button id="followLine" hidden aria-pressed="false">Следить за линией</button><button id="follow" aria-pressed="false">Следовать</button></div>
 <section class="dock" aria-label="Масштаб карты"><button id="minus" aria-label="Отдалить">−</button><button id="overview" title="Весь мир" aria-label="Весь мир"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button><span id="level"></span><button id="plus" aria-label="Приблизить">+</button></section>
@@ -44,13 +44,13 @@
 <script type="importmap">
 {
   "imports": {
-    "./world.js?v=geodesic2": "./world.js?v=cycles-3",
+    "./world.js?v=geodesic2": "./world.js?v=gel-1",
     "./particle-world.js": "./particle-world.js?v=cycles-1",
     "./starter-deposit.js": "./starter-deposit.js?v=ground-contact",
     "./genealogy.js": "./genealogy.js?v=sediment",
-    "./volume-contacts.js": "./volume-contacts.js?v=ground-contact",
-    "./particle-view.js": "./particle-view.js?v=cycles-2",
-    "./observation.js": "./observation.js?v=cycles-1",
+    "./volume-contacts.js": "./volume-contacts.js?v=gel-1",
+    "./particle-view.js": "./particle-view.js?v=gel-1",
+    "./observation.js": "./observation.js?v=gel-1",
     "./timeline.js": "./timeline.js?v=cycles-2",
     "./living-network.js": "./living-network.js?v=cycles-3",
     "./nutrition.js": "./nutrition.js?v=cycles-1",
@@ -58,4 +58,4 @@
   }
 }
 </script>
-<script type="module" src="screen.js?v=cycles-3"></script></body></html>
+<script type="module" src="screen.js?v=gel-1"></script></body></html>

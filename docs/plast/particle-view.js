@@ -1,5 +1,8 @@
+import {soilContactGrains,soilGrainField,soilCoreRadius,soilNeckRadius} from './soil-grains.js';
+import {wallPattern} from './tissue-grains.js';
 // Orthographic point rasterizer. The same depth/owner buffer used for display
 // resolves a click, including grains seen through an opening in the front wall.
+import {drawWater} from './water-view.js';
 import {bodyParts} from './body.js';
 import {pigmentRGB} from './pigment.js';
 import {cell,points} from './surface.js?v=geodesic2';
@@ -58,12 +61,10 @@ function palette(r,g,b,pigmented=false){
 }
 const ROCK=[[163,104,48],[183,129,64],[145,97,51],[177,117,51],[164,100,47],[135,89,47]].map(c=>palette(...c,true));
 const MATRIX=palette(117,84,48,true);
-const LOAM=palette(105,65,33,true),FOOD_DARK=palette(149,88,36,true),FOOD_LIGHT=palette(205,145,67,true);
+const LOAM=palette(123,81,42,true),FOOD_DARK=palette(148,99,51,true),FOOD_LIGHT=palette(172,123,62,true);
 // A permanent small 3D sampling lattice in the mineral frame. The camera
 // reveals the same clumps from another side; pausing does not move the grit.
-const grit=new Uint8Array(32*32*32);
-for(let i=0;i<grit.length;i++)grit[i]=Math.floor(noise(i+17031)*256);
-const BLUE=[[2,107,180],[1,148,203],[1,124,195],[2,133,188]].map(c=>palette(...c,true));
+const grit=soilGrainField();
 const cellInks=new Map();
 function cellInk(pigment,shift){
   const degrees=Number.isFinite(shift)?clamp(Math.round(shift),-12,12):0;
@@ -160,7 +161,7 @@ export function renderer(canvas){
   }
   // One fixed grid for motion and rest. Each coloured pixel carries the
   // same world owner used by the inspector.
-  let strata=null,baseInk,baseDepth,baseIds;
+  let strata=null,baseInk,baseDepth,baseIds,waterStats;
   let rememberedWorld,rememberedTime,rememberedRevision,bodyGeometry=[],relicGeometry=[];
   let reach=24,gripByCell=new Map(),grainGrips=[];
   const levels=[16,26,36,47,56];
@@ -187,22 +188,6 @@ export function renderer(canvas){
   // Raster values express real depth over the fitted extent rather than
   // normal gradients on a sphere. Each material has five unblended tones.
   function depthTone(z){return 1.65+1.6*(z/scale+dot(focus,frame[2]))/reach;}
-  function line(a,b,width,pal,id,coverage){
-    const from=project(a.x,a.y,a.z),to=project(b.x,b.y,b.z);
-    const dx=to.x-from.x,dy=to.y-from.y,dz=to.z-from.z;
-    if(!visible((from.x+to.x)/2,(from.y+to.y)/2,(from.z+to.z)/2,Math.max(Math.abs(dx),Math.abs(dy),Math.abs(dz))*.5+width))return;
-    const n=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))/Math.max(1,width*.65)));
-    for(let i=0;i<=n;i++){
-      const t=i/n,z=from.z+t*dz;
-      const x=from.x+t*dx,y=from.y+t*dy,ink=hue(pal,depthTone(z)+.2);
-      const size=Math.max(1,Math.round(width)),left=Math.round(x-(size-1)/2),top=Math.round(y-(size-1)/2);
-      for(let v=Math.max(0,top);v<Math.min(rows,top+size);v++)for(let u=Math.max(0,left);u<Math.min(cols,left+size);u++){
-        const at=v*cols+u;
-        if(z<depth[at]||ids[at]===id)continue;
-        pixels[at]=inkOver(pixels[at],ink,coverage);depth[at]=z;ids[at]=id;
-      }
-    }
-  }
   function triangle(a,b,c,ink,id,opacity=1){
     const dx=b.x-a.x,dy=b.y-a.y,ex=c.x-a.x,ey=c.y-a.y,det=dx*ey-dy*ex;
     if(Math.abs(det)<.01)return;
@@ -218,7 +203,7 @@ export function renderer(canvas){
       ids[at]=id;depth[at]=z;
     }
   }
-  let lastPacking=null,packing,gritOrigin,siteMass,foodBands,visibleSites,foodRevision=0;
+  let lastPacking=null,packing,soilNecks,siteMass,foodBands,visibleSites,foodRevision=0;
   // A coarse, fixed-direction relief light reads the solid bed. Rasterize
   // sphere depths in light space once per mineral revision; no screen-space
   // outline, opacity, extra geometry or change to the picking buffer is needed.
@@ -277,9 +262,7 @@ export function renderer(canvas){
   }
   function grainPacking(w){
     if(lastPacking?.[0]===p&&lastPacking[1]===p.revision)return;
-    // Fix each mineral's texture when this deposit first enters the view.
-    // Moving a loose grain carries its grit and exposes another side on orbit.
-    if(lastPacking?.[0]!==p)gritOrigin=[p.x.slice(),p.y.slice(),p.z.slice()];
+    soilNecks=soilContactGrains(p);
     lastPacking=[p,p.revision];updateBedRelief();
     if(packing?.length===p.count)packing.fill(0);else packing=new Uint8Array(p.count);
     if(siteMass?.length!==w.food.length){
@@ -295,12 +278,24 @@ export function renderer(canvas){
     if(g)for(let k=0;k<g.count;k++)touch(g.a[k],g.b[k]);
     else for(let i=0;i<(p.used??p.count);i++)if(p.bond[i]>=0)touch(i,p.bond[i]);
   }
+  const filteredSoil=new Uint32Array(5);
   function packedCore(cx,cy,cz,r,inks,cuts,i){
     // Sample actual positions on the optically dense part of the carrier.
     // Contacts approach the collision surface, whereas loose sand has a
     // narrower opaque core. No fragment extends into a pore between grains.
     const top=Math.max(0,Math.ceil(cy-r)),bottom=Math.min(rows-1,Math.floor(cy+r)),rr=r*r;
-    const px=gritOrigin[0][i]*13,py=gritOrigin[1][i]*13,pz=gritOrigin[2][i]*13,unit=13/scale;
+    const fine=(p.fineMass?.[i]??0)/p.mass[i];
+    const px=(i*17)&31,py=(i*11)&31,pz=(i*23)&31,unit=(35+23*fine)/scale;
+    // A subpixel handful of sand contributes its mean colour. Continuously
+    // restore the individual grains as their footprints become resolvable.
+    const resolved=saturate(4/unit-.28),richness=saturate(cuts*2.7/255);
+    let mineral=inks;
+    if(resolved<1){
+      const rock=inkOver(inks[3],inks[2],.24),food=inkOver(inks[1],inks[0],.37);
+      const mean=inkOver(rock,food,richness);
+      for(let j=0;j<5;j++)filteredSoil[j]=inkOver(mean,inks[j],resolved);
+      mineral=filteredSoil;
+    }
     const ex=frame[0][0]*unit,ey=frame[0][1]*unit,ez=frame[0][2]*unit;
     const ux=frame[1][0]*unit,uy=frame[1][1]*unit,uz=frame[1][2]*unit;
     const nx=frame[2][0]*unit,ny=frame[2][1]*unit,nz=frame[2][2]*unit;
@@ -311,10 +306,11 @@ export function renderer(canvas){
         const dx=x-cx,h=Math.sqrt(Math.max(0,rr-dy*dy-dx*dx)),z=cz+h;
         if(z<depth[at])continue;
         const gx=Math.floor(wx+h*nx)&31,gy=Math.floor(wy+h*ny)&31,gz=Math.floor(wz+h*nz)&31;
-        const v=grit[gx+32*gy+1024*gz];
-        if(h<r*.42&&v<65)continue;
-        pixels[at]=v<cuts?inks[0]:v<cuts*2.7?inks[1]:v>202?inks[2]:v>158?inks[4]:inks[3];
-        ids[at]=i+1;depth[at]=z;
+        const sample=gx+32*gy+1024*gz,v=grit.pigment[sample],relief=grit.relief[sample]/255;
+        const surface=z-Math.min(h,(1-relief)*1.25/unit);
+        if(surface<depth[at])continue;
+        pixels[at]=v<cuts?mineral[0]:v<cuts*2.7?mineral[1]:relief>.48?mineral[2]:relief<.12?mineral[4]:mineral[3];
+        ids[at]=i+1;depth[at]=surface;
       }
     }
   }
@@ -329,111 +325,176 @@ export function renderer(canvas){
       visibleSites[k]=1;
       const band=layer==='terrain'?foodBands[k]:0;
       const palette=fieldPalette(w,layer,k)??ROCK[[2,5,0,4,1,3][Math.min(5,Math.floor(fine*6))]];
-      const wet=p.film?.[i]??0,wetFraction=Math.min(.60,Math.pow(wet/Math.max(.00001,p.mass[i]),2/3));
-      const n=Math.min(96,Math.max(1,Math.ceil(25*r*r))),offset=(i*67)&1023;
+      const n=Math.min(96,Math.max(1,Math.ceil(12*r*r))),offset=(i*67)&1023;
       const side=-.50*(p.x[i]*frame[0][0]+p.y[i]*frame[0][1]+p.z[i]*frame[0][2])/reach-
         .62*(p.x[i]*frame[1][0]+p.y[i]*frame[1][1]+p.z[i]*frame[1][2])/reach;
-      const tone=depthTone(cz)+side+(layer==='terrain'?relief[i]:0),diameter=clamp(rp/(Math.sqrt(n)*.88),1,2.25*ratio+1);
-      const fill=packing[i]? .70+.25*Math.min(1,packing[i]/4):.61;
+      const tone=depthTone(cz)+side+(layer==='terrain'?relief[i]:0),diameter=clamp(rp/(Math.sqrt(n)*.88),1,1.2*ratio+.4);
+      const fill=p.bound[i]? .96+.04*Math.min(1,packing[i]/4):.81;
       const core=layer==='terrain'?(band>=5?LOAM:MATRIX):palette;
       const matrixTone=tone-.68+.53*(fine-.5)+.28*(sampleOffsets[4*offset+3]-.5);
-      inks[0]=hue(FOOD_LIGHT,matrixTone+.75);inks[1]=hue(FOOD_DARK,matrixTone+.34);
-      inks[2]=hue(palette,matrixTone+.53);inks[3]=hue(core,matrixTone);inks[4]=hue(core,matrixTone-.74);
-      packedCore(cx,cy,cz,rp*fill,inks,band*4.9,i);
-      const wx=p.wetX?.[i]??0,wy=p.wetY?.[i]??0,wz=p.wetZ?.[i]??0;
+      inks[0]=hue(FOOD_LIGHT,matrixTone+.37);inks[1]=hue(FOOD_DARK,matrixTone+.21);
+      inks[2]=hue(palette,matrixTone+.53);inks[3]=hue(core,matrixTone);inks[4]=hue(core,matrixTone-.37);
+      packedCore(cx,cy,cz,soilCoreRadius(p,i,soilNecks.paid)*scale*fill,inks,band*4.9,i);
       for(let j=0;j<n;j++){
         const s=((offset+j*93)&1023)*4,vx=sampleOffsets[s],vy=sampleOffsets[s+1],vz=sampleOffsets[s+2];
         const z=cz+rp*(vx*frame[2][0]+vy*frame[2][1]+vz*frame[2][2]);
         const x=cx+rp*(vx*frame[0][0]+vy*frame[0][1]+vz*frame[0][2]);
         const y=cy+rp*(vx*frame[1][0]+vy*frame[1][1]+vz*frame[1][2]);
-        const waterPixel=wetFraction>0&&sampleOffsets[s+3]<wetFraction*(.55+1.75*Math.max(0,vx*wx+vy*wy+vz*wz));
-        const pal=waterPixel&&layer==='terrain'?BLUE[2]:band>0&&sampleOffsets[s+3]<band*.043?
+        const pal=band>0&&sampleOffsets[s+3]<band*.043?
           (sampleOffsets[s+3]<band*.014?FOOD_LIGHT:FOOD_DARK):palette;
         mark(x,y,z,diameter,hue(pal,tone+.63*(vx*frame[2][0]+vy*frame[2][1]+vz*frame[2][2])+.23*(sampleOffsets[s+3]-.5)),i+1);
       }
     }
-    const graph=p.menisci;
-    if(!graph||layer!=='terrain'&&layer!=='rivers')return;
-    // The total liquid belongs to an actual wet throat. Its stable volume
-    // samples lie between the two carriers. No pore face is painted solid.
-    for(let e=0;e<graph.count;e++){
-      const v=graph.volume[e];if(!(v>.000005))continue;
-      const i=graph.a[e],j=graph.b[e],ri=p.radius[i],rj=p.radius[j],t=ri/(ri+rj||1);
-      const dx=p.x[j]-p.x[i],dy=p.y[j]-p.y[i],dz=p.z[j]-p.z[i],reach=Math.cbrt(v)*scale;
-      const q=project(p.x[i]+t*dx,p.y[i]+t*dy,p.z[i]+t*dz,temp);
-      if(!visible(q.x,q.y,q.z,reach+2))continue;
-      const count=clamp(Math.ceil(95*Math.pow(v,2/3)),1,20),offset=((i*43+j*7)&1023);
-      for(let k=0;k<count;k++){
-        const s=((offset+k*93)&1023)*4,vx=sampleOffsets[s],vy=sampleOffsets[s+1],vz=sampleOffsets[s+2];
-        const z=q.z+reach*(vx*frame[2][0]+vy*frame[2][1]+vz*frame[2][2]);
-        mark(q.x+reach*(vx*frame[0][0]+vy*frame[0][1]+vz*frame[0][2]),q.y+reach*(vx*frame[1][0]+vy*frame[1][1]+vz*frame[1][2]),
-          z,clamp(reach/Math.sqrt(count),1,1+1.7*ratio),hue(BLUE[2],depthTone(z)+.15),k%2?i+1:j+1);
+    for(let e=0;e<soilNecks.a.length;e++){
+      const i=soilNecks.a[e],j=soilNecks.b[e],r=soilNeckRadius(soilNecks.volumes[e])*scale;
+      const t=p.radius[i]/(p.radius[i]+p.radius[j]);
+      const q=project(p.x[i]+(p.x[j]-p.x[i])*t,p.y[i]+(p.y[j]-p.y[i])*t,p.z[i]+(p.z[j]-p.z[i])*t,temp);
+      if(!visible(q.x,q.y,q.z,r+1))continue;
+      const site=p.site[i],pal=fieldPalette(w,layer,site)??MATRIX,shade=depthTone(q.z)+relief[i]-.7;
+      inks[0]=hue(FOOD_LIGHT,shade+.7);inks[1]=hue(FOOD_DARK,shade+.35);
+      inks[2]=hue(pal,shade+.47);inks[3]=hue(pal,shade);inks[4]=hue(pal,shade-.45);
+      packedCore(q.x,q.y,q.z,r,inks,layer==='terrain'?foodBands[site]*4.9:0,i);
+    }
+    waterStats=drawWater(w,layer,{project,visible,scale,cols,rows,pixels,depth,ids,inkOver});
+  }
+  const swatches=new Map();
+  function tones(pal){
+    let colors=swatches.get(pal);
+    if(!colors){colors=levels.map(j=>ramps[pal][j]);swatches.set(pal,colors);}
+    return colors;
+  }
+  // Rasterize the near surface, including its true depth and owner. A small
+  // distant bead covers a fraction of a pixel without acquiring a larger body.
+  function bead(x,y,z,r,colors,tone,id){
+    if(!(r>0)||!visible(x,y,z,r+1))return;
+    if(r<.71){
+      const u=Math.round(x),v=Math.round(y);if(u<0||v<0||u>=cols||v>=rows)return;
+      const at=v*cols+u,front=z+.72*r;if(front<depth[at])return;
+      const cover=Math.min(1,Math.PI*r*r)*(-Math.expm1(-38*r/scale));
+      if(cover<.13)return;
+      const ink=colors[clamp(Math.round(tone+.43),0,4)];
+      pixels[at]=inkOver(pixels[at],ink,cover);depth[at]=front;ids[at]=id;return;
+    }
+    const rr=r*r,inv=1/r;
+    const top=Math.max(0,Math.ceil(y-r)),bottom=Math.min(rows-1,Math.floor(y+r));
+    for(let v=top;v<=bottom;v++){
+      const dy=v-y,span=Math.sqrt(Math.max(0,rr-dy*dy)),l=Math.max(0,Math.ceil(x-span)),h=Math.min(cols-1,Math.floor(x+span));
+      for(let u=l,at=v*cols+l;u<=h;u++,at++){
+        const dx=u-x,thick=Math.sqrt(Math.max(0,rr-dy*dy-dx*dx)),front=z+thick;
+        if(front<depth[at])continue;
+        const light=(-.52*dx-.60*dy+.61*thick)*inv;
+        const ink=colors[clamp(Math.round(tone+1.12*light-.23),0,4)];
+        const opacity=Math.min(1,42*(thick+.12*r)/scale);
+        if(opacity<.13)continue;
+        pixels[at]=opacity>=1?ink:inkOver(pixels[at],ink,opacity);depth[at]=front;ids[at]=id;
       }
     }
   }
-  function mineralBonds(w,layer){
-    function join(i,j){
-      if(i<0||j<0||!p.mass[i]||!p.mass[j])return;
-      const dx=p.x[j]-p.x[i],dy=p.y[j]-p.y[i],dz=p.z[j]-p.z[i],t=p.radius[i]/(p.radius[i]+p.radius[j]);
-      const at=project(p.x[i]+dx*t,p.y[i]+dy*t,p.z[i]+dz*t,temp);
-      if(visible(at.x,at.y,at.z,1))mark(at.x,at.y,at.z,1,hue(fieldPalette(w,layer,p.site[i])??ROCK[1],depthTone(at.z)),i+1);
+  function wallGrains(f,id,pal,screen){
+    const a=screen(f.a),b=screen(f.b),c=screen(f.c);
+    const radius=scale*(Math.sqrt(4*(f.restArea??1))+(f.foldDepth??0)+.3);
+    if(!visible(a.x,a.y,a.z,radius))return;
+    const ring=f.edgeMids&&f.center?[a,screen(f.edgeMids[0]),b,screen(f.edgeMids[2]),c,screen(f.edgeMids[1])]:[a,b,c];
+    const center=f.center?screen(f.center):{x:(a.x+b.x+c.x)/3,y:(a.y+b.y+c.y)/3,z:(a.z+b.z+c.z)/3};
+    const area=f.surfaceArea??f.restArea??1,rest=f.restArea??area,colors=tones(pal);
+    for(let j=0;j<ring.length;j++){
+      const u=ring[j],v=ring[(j+1)%ring.length],ax=v.x-u.x,ay=v.y-u.y,az=v.z-u.z;
+      const bx=center.x-u.x,by=center.y-u.y,bz=center.z-u.z;
+      const nx=ay*bz-az*by,ny=az*bx-ax*bz,nz=ax*by-ay*bx,norm=Math.hypot(nx,ny,nz);
+      if(norm<.00001)continue;
+      const light=Math.sign(nz)*(-.51*nx-.58*ny+.63*nz)/norm;
+      const facetMass=f.mass*(norm/(2*scale*scale))/area;
+      const size=scale*Math.cbrt(.75*facetMass/Math.PI);
+      const points=wallPattern(rest*6/ring.length,f.id,j),tone=.52+.44*depthTone(center.z)+.68*light;
+      for(let k=0;k<points.length;k+=3){
+        const s=points[k],t=points[k+1];
+        bead(u.x+s*ax+t*bx,u.y+s*ay+t*by,u.z+s*az+t*bz,size*points[k+2],colors,tone,id);
+      }
     }
-    for(let i=0;i<(p.used??p.count);i++)if(p.bound[i]&&p.bond[i]>=0)join(i,p.bond[i]);
-    for(const [i,j] of p.crossBonds??[])join(i,j);
+  }
+  function ribGrains(e,a,b,fraction,id,colors,burial){
+    const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z,span=Math.hypot(dx,dy,dz);
+    if(!(span>0))return;
+    const q=project(a.x+.5*dx,a.y+.5*dy,a.z+.5*dz,temp);
+    if(!visible(q.x,q.y,q.z,(span*.5+e.radius)*scale+1))return;
+    const ux=dx/span,uy=dy/span,uz=dz/span,horizontal=Math.hypot(ux,uz);
+    const ex=horizontal>.001?uz/horizontal:1,ez=horizontal>.001?-ux/horizontal:0;
+    const vx=uy*ez,vy=uz*ex-ux*ez,vz=-uy*ex;
+    const strands=e.kind==='rib'?7:1,n=Math.max(1,Math.ceil((e.restLength??span)*fraction/.082));
+    const r=Math.min(e.radius,Math.cbrt(.75*e.mass*fraction/(Math.PI*strands*n)));
+    const visibleRadius=Math.sqrt(Math.max(0,r*r-burial*burial));
+    if(!visibleRadius)return;
+    for(let strand=0;strand<strands;strand++){
+      const angle=(strand-1)*TAU/6+(e.id%13)*.41,rad=strand?e.radius-r:0;
+      const ox=rad*(ex*Math.cos(angle)+vx*Math.sin(angle)),oy=rad*vy*Math.sin(angle),oz=rad*(ez*Math.cos(angle)+vz*Math.sin(angle));
+      for(let j=0;j<n;j++){
+        const t=(j+.5+(strand%2-.5)*.32)/n;
+        const point=project(a.x+dx*t+ox,a.y+dy*t+oy,a.z+dz*t+oz,temp);
+        bead(point.x,point.y,point.z,visibleRadius*scale,colors,.75+.54*depthTone(point.z),id);
+      }
+    }
   }
   function tissue(w){
-    const net=w.livingNetwork;if(!net)return;
-    const projected=new Map();
-    function screen(n){let v=projected.get(n);if(!v){v=project(n.x,n.y,n.z);projected.set(n,v);}return v;}
-    const patches=net.patches??[],segments=net.segments??[];
-    const cover=new Map();
-    for(const f of patches){
-      if(!(f.mass>0&&f.thickness>0))continue;
-      for(const rib of f.ribs??[]){
-        const sides=cover.get(rib);
-        if(sides){sides.count++;sides.depth=Math.min(sides.depth,.5*f.thickness);}
-        else cover.set(rib,{count:1,depth:.5*f.thickness});
-      }
+    const net=w.livingNetwork,segments=net?.segments??[],patches=net?.patches??[],cover=new Map(),projected=new Map();
+    function screen(n){let q=projected.get(n);if(!q){q=project(n.x,n.y,n.z);projected.set(n,q);}return q;}
+    for(const f of patches)if(f.mass>0)for(const id of f.ribs??[]){
+      const side=cover.get(id);
+      if(side){side.count++;side.depth=Math.min(side.depth,.5*f.thickness);}
+      else cover.set(id,{count:1,depth:.5*f.thickness});
     }
     for(let i=0;i<segments.length;i++){
       const e=segments[i];if(!(e.mass>0&&e.radius>0))continue;
-      const pal=family(w,{lineageId:e.family}),id=p.count+i+1;
-      const sides=cover.get(e.id),burial=sides?.count>=2?sides.depth:0;
-      // A rib embedded between adjacent walls only exposes its protruding
-      // circular segment. A free edge and an isolated filament remain exposed.
-      const chord=2*Math.sqrt(Math.max(0,e.radius*e.radius-burial*burial));
-      if(chord<=0)continue;
-      const width=chord*scale;
-      const coverage=Math.min(1,width)*(-Math.expm1(-24*chord));
-      if(e.mid){line(e.a,e.mid,width,pal,id,coverage);line(e.mid,e.b,width,pal,id,coverage);}
-      else line(e.a,e.b,width,pal,id,coverage);
+      const colors=tones(family(w,{lineageId:e.family})),id=p.count+i+1,side=cover.get(e.id),burial=side?.count>=2?side.depth:0;
+      if(e.mid){
+        const first=Math.hypot(e.mid.x-e.a.x,e.mid.y-e.a.y,e.mid.z-e.a.z);
+        const second=Math.hypot(e.mid.x-e.b.x,e.mid.y-e.b.y,e.mid.z-e.b.z),f=first/(first+second||1);
+        ribGrains(e,e.a,e.mid,f,id,colors,burial);ribGrains(e,e.mid,e.b,1-f,id,colors,burial);
+      }else ribGrains(e,e.a,e.b,1,id,colors,burial);
     }
-    const surfaces=[];
     for(let i=0;i<patches.length;i++){
-      const f=patches[i];if(!(f.mass>0))continue;
-      const a=screen(f.a),b=screen(f.b),c=screen(f.c);
-      const r=Math.max(Math.abs(b.x-a.x),Math.abs(b.y-a.y),Math.abs(b.z-a.z),Math.abs(c.x-a.x),Math.abs(c.y-a.y),Math.abs(c.z-a.z))+(f.foldDepth??.5)*scale;
-      if(!visible(a.x,a.y,a.z,r))continue;
-      const pal=family(w,{lineageId:f.family}),id=p.count+segments.length+i+1;
-      const thickness=f.thickness??f.mass/Math.max(.015,f.surfaceArea??f.restArea);
-      const append=(u,v,t)=>{
-        const x=v.x-u.x,y=v.y-u.y,z=v.z-u.z;
-        const nx=y*(t.z-u.z)-z*(t.y-u.y),ny=z*(t.x-u.x)-x*(t.z-u.z),nz=x*(t.y-u.y)-y*(t.x-u.x);
-        const length=Math.hypot(nx,ny,nz)||1,depth=(u.z+v.z+t.z)/3;
-        const light=Math.sign(nz)*(-.46*nx-.50*ny+.60*nz)/length;
-        const ink=hue(pal,depthTone(depth)-.65+1.35*light);
-        // Light crosses more pigmented material at grazing incidence. A worn
-        // wall transmits its actual background; it adds no invented holes.
-        const opacity=-Math.expm1(-24*thickness/Math.max(.12,Math.abs(nz)/length));
-        surfaces.push({u,v,t,depth,ink,id,opacity});
-      };
-      if(f.edgeMids&&f.center){
-        const ring=[a,screen(f.edgeMids[0]),b,screen(f.edgeMids[2]),c,screen(f.edgeMids[1])],mid=screen(f.center);
-        for(let j=0;j<6;j++)append(ring[j],ring[(j+1)%6],mid);
-      }else append(a,b,c);
+      const f=patches[i];if(f.mass>0)wallGrains(f,p.count+segments.length+i+1,family(w,{lineageId:f.family}),screen);
     }
-    surfaces.sort((a,b)=>a.depth-b.depth);
-    for(const f of surfaces)triangle(f.u,f.v,f.t,f.ink,f.id,f.opacity);
+    drawGel(w,p.count+segments.length+patches.length+1);
+  }
+  function gelColors(w,b){
+    const own=tones(family(w,{lineageId:b.family,pigment:b.pigment,pigmentShift:b.pigmentShift}));
+    const mix=Object.entries(b.pigments??{}).filter(([,m])=>m>0);
+    if(mix.length<2)return own;
+    const sum=mix.reduce((v,row)=>v+row[1],0);
+    const colors=mix.map(([code,m])=>[tones(cellInk(Number(code),b.pigmentShift)??family(w,{lineageId:b.family})),m/sum]);
+    const swatchMix=new Uint32Array(5);
+    for(let j=0;j<5;j++){
+      let r=0,g=0,blue=0;
+      for(const [inks,k] of colors){const c=inks[j];r+=k*(c&255);g+=k*((c>>>8)&255);blue+=k*((c>>>16)&255);}
+      swatchMix[j]=hex(Math.round(r),Math.round(g),Math.round(blue));
+    }
+    return swatchMix;
+  }
+  function drawGel(w,base){
+    const gel=w.colonyGel,beads=gel?.beads;if(!beads?.length)return;
+    const slots=new Map(),swatches=[];
+    const inks=i=>swatches[i]??(swatches[i]=gelColors(w,beads[i]));
+    for(let i=0;i<beads.length;i++){
+      const b=beads[i];if(!(b.mass>0&&b.radius>0))continue;
+      slots.set(b.id,i);const q=project(b.x,b.y,b.z,temp);
+      if(!visible(q.x,q.y,q.z,b.radius*scale+1))continue;
+      bead(q.x,q.y,q.z,b.radius*scale,inks(i),1.04+.48*depthTone(q.z),base+i);
+    }
+    for(const neck of gel.necks??[]){
+      if(!(neck.mass>0&&neck.radius>0))continue;
+      const ia=slots.get(neck.a),ib=slots.get(neck.b);if(ia===undefined||ib===undefined)continue;
+      if(!neck.from||!neck.to)continue;
+      const a=project(neck.from.x,neck.from.y,neck.from.z),b=project(neck.to.x,neck.to.y,neck.to.z);
+      const dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z,len=Math.hypot(dx,dy,dz),r=neck.radius*scale;
+      if(!visible(.5*(a.x+b.x),.5*(a.y+b.y),0,.5*len+r+1))continue;
+      // The cylinder starts and ends inside the two drops. Round samples
+      // resolve only this paid throat, at the same depth as its real axis.
+      const count=Math.max(1,Math.ceil(len/Math.max(.5,r*.60)));
+      for(let j=0;j<count;j++){
+        const t=(j+.5)/count,z=a.z+t*dz,side=t<.5?ia:ib;
+        bead(a.x+t*dx,a.y+t*dy,z,r,inks(side),.94+.48*depthTone(z),base+side);
+      }
+    }
   }
   function prepareGrips(w){
     gripByCell=new Map();grainGrips=[];
@@ -586,12 +647,12 @@ export function renderer(canvas){
       bodyGeometry=[];relicGeometry=[];prepareGrips(w);rememberedWorld=w;rememberedTime=w.time;rememberedRevision=w.revision;
     }
     if(p&&layer==='terrain')refreshFood(w);
-    const state=[p,layer==='terrain'?foodRevision:0,p?.revision,p?.stats?.meniscusWater,scale,...frame[0],...frame[2],...focus,layer,layer==='terrain'?0:w.time];
+    const state=[p,layer==='terrain'?foodRevision:0,p?.revision,p?.stats?.meniscusWater,Math.floor(w.time+1e-8),scale,...frame[0],...frame[2],...focus,layer,layer==='terrain'?0:w.time];
     if(strata&&strata.every((v,i)=>v===state[i])){
       pixels.set(baseInk);depth.set(baseDepth);ids.set(baseIds);
     }else{
       pixels.fill(0xff000000);depth.fill(-Infinity);ids.fill(0);
-      if(p){mineralBonds(w,layer);minerals(w,layer);}
+      if(p)minerals(w,layer);
       strata=state;baseInk.set(pixels);baseDepth.set(depth);baseIds.set(ids);
     }
     if(p){
@@ -613,7 +674,7 @@ export function renderer(canvas){
       const slot=selection.sourceId?w.animals.length+i:i;
       if(i>=0&&visiblePart(-1-slot*32-idx,q,parts[idx].r*scale))ring(q.x/ratio,q.y/ry,Math.max(7,parts[idx].r*cssScale+4));
     }
-    draw.stats={raster:[cols,rows],materialTones:levels.length};
+    draw.stats={raster:[cols,rows],materialTones:levels.length,soilContacts:soilNecks?.volumes.length??0,water:waterStats};
   }
   function hit(x,y){
     x=Math.floor(x*ratio);y=Math.floor(y*ry);
@@ -626,6 +687,59 @@ export function renderer(canvas){
     if(!body)return null;
     return {body,index,point:partPosition(latest,body,index)};
   }
+  function gelAt(id){
+    if(!latest?.colonyGel||id<=p.count)return null;
+    const net=latest.livingNetwork,index=id-p.count-1-(net?.segments?.length??0)-(net?.patches?.length??0);
+    return index>=0?latest.colonyGel.beads[index]??null:null;
+  }
+  function gelBuilder(bead){
+    if(!bead)return null;
+    const rows=Object.entries(bead.builders??{[bead.ownerId]:bead.mass}).filter(([,mass])=>mass>0).sort((a,b)=>b[1]-a[1]);
+    for(const [id] of rows){
+      const body=latest.animals.find(b=>b.id===Number(id)&&b.energy>0);if(!body)continue;
+      const known=body.id===bead.ownerId&&bead.cell>=0&&bead.cell<(body.cells??1);
+      const index=known?bead.cell:0;
+      return {body,index,recordedCell:known?index:null,point:partPosition(latest,body,index)};
+    }
+    return null;
+  }
+  // Find an exposed bead through the same depth-tested pixels the user sees.
+  // Stable bins keep the focus on a densely connected part of the colony.
+  draw.visibleGel=()=>{
+    const gel=latest?.colonyGel;
+    if(!gel?.necks.length)return null;
+    const net=latest.livingNetwork,base=p.count+1+(net?.segments.length??0)+(net?.patches.length??0);
+    const joined=new Set();
+    for(const n of gel.necks){joined.add(n.a);joined.add(n.b);}
+    const patches=new Map(),stride=Math.ceil(cols/16);
+    for(let i=0;i<ids.length;i++){
+      const index=ids[i]-base;
+      if(index<0||index>=gel.beads.length)continue;
+      const b=gel.beads[index];if(!joined.has(b.id))continue;
+      const x=i%cols,y=Math.floor(i/cols),bin=(x>>4)+stride*(y>>4);
+      let bins=patches.get(b.clump);if(!bins){bins=new Map();patches.set(b.clump,bins);}
+      let spot=bins.get(bin);if(!spot){spot={pixels:0,beads:new Set(),sx:0,sy:0,at:i};bins.set(bin,spot);}
+      spot.pixels++;spot.beads.add(index);spot.sx+=x;spot.sy+=y;
+    }
+    let best=null,score=0;
+    for(const bins of patches.values())for(const bin of bins.values()){
+      const weight=bin.pixels*Math.sqrt(bin.beads.size);
+      if(weight>score){best=bin;score=weight;}
+    }
+    if(!best)return null;
+    const mx=best.sx/best.pixels,my=best.sy/best.pixels;
+    let closest=Infinity,candidate=best.at;
+    for(let y=Math.max(0,Math.floor(my)-16);y<=Math.min(rows-1,Math.ceil(my)+16);y++)
+      for(let x=Math.max(0,Math.floor(mx)-16);x<=Math.min(cols-1,Math.ceil(mx)+16);x++){
+        const at=x+y*cols,d=(x-mx)**2+(y-my)**2;
+        if(d<closest&&best.beads.has(ids[at]-base)){closest=d;candidate=at;}
+      }
+    const b=gel.beads[ids[candidate]-base],x=(candidate%cols-cols/2)/scale;
+    const y=(Math.floor(candidate/cols)-rows/2)/scale,z=depth[candidate]/scale;
+    const point=focus.map((v,k)=>v+x*frame[0][k]+y*frame[1][k]+z*frame[2][k]);
+    return {bead:b,point,visibleBeads:best.beads.size};
+  };
+  draw.gelBuilderAt=(x,y)=>gelBuilder(gelAt(hit(x,y)));
   draw.pickCell=(x,y)=>cellHit(hit(x,y));
   draw.pick=(x,y)=>draw.pickCell(x,y)?.body??null;
   draw.bodyPoint=(w,b,index=0)=>partPosition(w,b,index);
@@ -635,6 +749,14 @@ export function renderer(canvas){
     const id=hit(x,y);if(!id)return null;
     const b=cellHit(id);
     if(b)return {x:b.body.x,y:b.body.y,point:b.point,grain:b.body.root??b.body.k};
+    const drop=gelAt(id);
+    if(drop){
+      const d=points[drop.site];if(!d)return null;
+      const builder=gelBuilder(drop);
+      return {x:RADIUS*Math.atan2(d[0],d[2]),y:LAT*Math.asin(clamp(d[1],-1,1)),grain:drop.grain,gel:drop.id,
+        ownerId:drop.ownerId,clump:drop.clump,builderId:builder?.body.id??null,builderCell:builder?.recordedCell??null,
+        point:[drop.x,drop.y,drop.z]};
+    }
     if(id>p.count){
       const net=latest.livingNetwork,idx=id-p.count-1;
       const patch=net?.patches?.[idx-(net?.segments.length??0)];
