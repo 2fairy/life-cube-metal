@@ -1,13 +1,13 @@
-import {advanceLivingNetwork} from './living-network.js';
-import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact} from './particle-world.js?v=ground-contact';
+import {advanceLivingNetwork} from './living-network.js?v=cycles-1';
+import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact,rootExchangeSite} from './particle-world.js?v=cycles-1';
 import {points,neighbors,size,cell,area,dot} from './surface.js?v=geodesic2';
 import {bodyParts,cellRadius,attachCell,solveContacts} from './body.js';
 import {resolveVolumeContacts,groundSurfaceIndex} from './volume-contacts.js?v=ground-contact';
 import {settleRemains} from './remains-settling.js';
 import {prepareSurfaceCrawl,crawlOnSurface,applySurfaceReactions} from './surface-crawl.js';
 import {founderSites} from './habitats.js';
-import {emptyDiet,absorbAtRoot,forageAtRest,gatherCompost,deliverCompost,feedOnContact} from './nutrition.js';
-export {describeDiet} from './nutrition.js';
+import {emptyDiet,absorbAtRoot,forageAtRest,gatherCompost,deliverCompost,feedOnContact} from './nutrition.js?v=cycles-1';
+export {describeDiet} from './nutrition.js?v=cycles-1';
 import {traceTransfer} from './material-trace.js';
 export {watchMaterialSite,materialTraceAt,materialTraceLimits} from './material-trace.js';
 import {recognize,regroup} from './societies.js';
@@ -162,9 +162,11 @@ function spawn(w,x,y,parent,settlement,neighbourFounders=[]){
   const type=genes.leaf>.57?'plant':origin;
   let plantSlot=null;
   const option=nearbyCenters(x/RADIUS,y/LAT).find(site=>{
-    if(settlement&&site.address.k!==settlement.address)return false;
+    if(settlement?.address!==undefined&&site.address.k!==settlement.address)return false;
     if(site.distance>1.0 || type==='plant'&&w.plantSlots.has(site.address.id) || w.founderSlots?.has(site.address.k))return false;
-    const h=w.height[index(site.lon*RADIUS,site.lat*LAT)];
+    const terrain=index(site.lon*RADIUS,site.lat*LAT);
+    if(settlement?.site!==undefined&&terrain!==settlement.site)return false;
+    const h=w.height[terrain];
     if(w.particles && w.particles.mass[index(site.lon*RADIUS,site.lat*LAT)]<.018)return false;
     return (h<w.sea)===(siteHeight<w.sea) && habitat(h,w.sea)===habitat(siteHeight,w.sea) && canSettle(ecotype,h,w.sea);
   });
@@ -233,6 +235,82 @@ function sow(w,x,y,settlement) {
   return born;
 }
 
+// A root can keep its historical address while the grain beneath it moves.
+function feedingSite(w,b){
+  const q=b.supportGrain;
+  if(!w.particles?.starterSites||!(q>=0))return b.root;
+  const site=rootExchangeSite(w.particles,q);
+  return site>=0?site:w.particles.site[q];
+}
+
+// A producer can release an outer daughter that already owns a structural
+// cell, or divide its one cell using a newly paid wall. Germination begins on
+// the parent surface, beside an actual nearby carrier of the new habitat.
+function divideProducer(w,b,young){
+  const p=w.particles,support=b.supportGrain,oldParts=b.bodyPose;
+  if(!(support>=0)||!oldParts?.length||w.animals.length+young.length>=CAP)return;
+  const fragment=b.cells>1,outer=fragment?b.cells-1:0;
+  const mother=fragment?b.cellSites[outer].parent:0;
+  const pad=oldParts[mother],tip=oldParts[outer],r=cellRadius(b);
+  if(!pad||!tip)return;
+  const embryo=(b.energy-(fragment?0:CELL_MASS))*.5;
+  if(embryo<1.20+.35*b.genes.shell||b.age<7+5*b.genes.adhesion)return;
+  const k=p.site[support],choices=new Set([support,k,...neighbors[k]]);
+  let candidate=null,best=-Infinity;
+  for(const q of choices){
+    if(!(p.mass[q]>.018&&p.water[q]>0))continue;
+    const site=rootExchangeSite(p,q);
+    if(site<0||!canSettle(b.ecotype,w.height[site],w.sea)||w.canopy[site]>=3)continue;
+    const dx=p.x[q]-tip.x,dy=p.y[q]-tip.y,dz=p.z[q]-tip.z,d=Math.hypot(dx,dy,dz);
+    // Test the size of the actual gap a daughter membrane could span.
+    if(d>p.radius[q]+r*(fragment?1.6:2.5))continue;
+    const score=Math.log1p(Math.max(0,w.food[site]))/(1+w.canopy[site])-.24*d;
+    if(score>best){best=score;candidate={q,site};}
+  }
+  if(!candidate&&fragment){
+    // An exposed terminal cell is supported by its paid junction to the
+    // mother until abscission. It can start on that living wall and settle
+    // under the same physics as a crawler; it gains no remote mineral meal.
+    const site=rootExchangeSite(p,support);
+    if(site>=0&&canSettle(b.ecotype,w.height[site],w.sea)&&w.canopy[site]<3)
+      candidate={q:support,site};
+  }
+  if(!candidate)return;
+  const {q,site}=candidate,[px,py,pz]=points[site];
+  const child=spawn(w,RADIUS*Math.atan2(px,pz),LAT*Math.asin(py),b,{site});
+  if(!child)return;
+  const oldEnergy=b.energy,oldCount=b.cells;
+  child.energy=embryo;
+  if(fragment){
+    // Sites are appended at growth and a new site can only refer backwards.
+    // The last site is therefore a terminal paid cell.
+    b.cells--;b.cellSites.pop();b.bodyPose.pop();
+  }
+  b.energy-=embryo+(fragment?0:CELL_MASS);
+  traceTransfer(w,'energy:'+b.id,'energy:'+child.id,embryo,oldEnergy,'birth_energy',site,b.id,child.id);
+  traceTransfer(w,(fragment?'body:':'energy:')+b.id,'body:'+child.id,CELL_MASS,
+    fragment?CELL_MASS*oldCount:oldEnergy-embryo,'birth_body',site,b.id,child.id);
+  const reach=cellRadius(b)+cellRadius(child);
+  let dx=tip.x-pad.x,dy=tip.y-pad.y,dz=tip.z-pad.z;
+  if(!fragment){
+    // The intersection of the parental and grain contact spheres gives a
+    // tangent budding direction. Close packing resolves any other neighbour.
+    const vx=p.x[q]-pad.x,vy=p.y[q]-pad.y,vz=p.z[q]-pad.z,d=Math.hypot(vx,vy,vz)||1;
+    const nx=vx/d,ny=vy/d,nz=vz/d,co=clamp((d*d+reach*reach-(p.radius[q]+cellRadius(child))**2)/(2*d*reach),-1,1);
+    const f=bodyFrame(w,b),a=child.angle,ex=f.ex*Math.cos(a)+f.nx*Math.sin(a),ey=f.ey*Math.cos(a)+f.ny*Math.sin(a),ez=f.ez*Math.cos(a)+f.nz*Math.sin(a);
+    const t=ex*nx+ey*ny+ez*nz,tx=ex-t*nx,ty=ey-t*ny,tz=ez-t*nz;
+    const scale=Math.sqrt(1-co*co)/(Math.hypot(tx,ty,tz)||1);
+    dx=nx*co+tx*scale;dy=ny*co+ty*scale;dz=nz*co+tz*scale;
+  }
+  const along=reach/(Math.hypot(dx,dy,dz)||1);
+  const pos={x:pad.x+along*dx,y:pad.y+along*dy,z:pad.z+along*dz},base=bodyPosition(w,child);
+  child.contactOffset={x:pos.x-base.x,y:pos.y-base.y,z:pos.z-base.z};
+  child.bodyPose=[pos];
+  child.division={time:w.time,parentId:b.id,parentCell:mother,fragment,sourceGrain:q,energy:embryo,
+    wallMass:CELL_MASS,initialGap:Math.hypot(pos.x-pad.x,pos.y-pad.y,pos.z-pad.z)-reach};
+  b.age=0;b.bud=0;young.push(child);w.births++;w.canopy[site]++;
+}
+
 function updateSun(w){
   // One star, a Kepler ellipse and a tilted rotating planet. Distances use the semi-major axis.
   const year=660,spin=88,e=.08,tilt=.40;
@@ -266,11 +344,22 @@ function updateSun(w){
 // exchange area and local concentration, inversely proportional to path length.
 // Light, moisture, temperature, reserves and the remaining source still gate
 // assimilation below. This coefficient describes the material, not population.
+function wettedRootFraction(p,grain,cellSize,wetness){
+  if(!(p?.mass[grain]>0&&p.water[grain]>0))return 0;
+  const r=p.radius[grain];
+  // A root draws through the water film on a surface, not the dry volume
+  // inside the host grain. A film thinner than a cell's uptake layer offers
+  // proportionately less contact; immersion saturates the interface.
+  const delta=3*p.water[grain]/(4*Math.PI),wetR=Math.cbrt(r*r*r+delta);
+  const thickness=delta/(wetR*wetR+wetR*r+r*r);
+  const uptakeDepth=cellSize*(.004+.010*wetness);
+  return thickness/(thickness+uptakeDepth);
+}
 function poreFeedingRate(w,b,grain,site){
   const p=w.particles;
   if(!p?.starterSites||grain<0||!(p.mass[grain]>0&&p.water[grain]>0))return .5;
   const r=cellRadius(b),area=Math.PI*Math.min(r,p.radius[grain])**2;
-  const c=w.food[site]/(p.mass[grain]+p.water[grain]);
+  const c=site<0?0:w.food[site]/Math.max(.018,p.mass[site]+p.water[site]);
   const diffusivity=.1+.58*Math.min(1,p.fineMass[grain]/p.mass[grain]);
   return .5+diffusivity*area*c/Math.max(.08,r);
 }
@@ -289,7 +378,8 @@ function placeStarterPackets(w,population){
       const k=sites[Math.floor(uniform(w)*sites.length)];
       if(usedCentres.has(k)||p.mass[k]<.018)continue;
       const contacts=neighbors[k].filter(j=>materialContact(p,k,j)).length;
-      const score=.11*contacts+2.6*w.sun[k]-.16*Math.abs(w.height[k]-w.sea)+.58*uniform(w);
+      const available=Math.log1p(w.food[k])*wettedRootFraction(p,k,.23,.5);
+      const score=.11*contacts+2.6*w.sun[k]-.16*Math.abs(w.height[k]-w.sea)+.58*uniform(w)+.60*available;
       if(score>best){best=score;centre=k;}
     }
     if(centre<0)continue;
@@ -380,7 +470,8 @@ export function createWorld({population,seed,conditions,smallStart=false,shape='
     // before the first frame; relaxation consumes no simulated time.
     for(let i=0;i<4;i++)resolveVolumeContacts(w,0,null,8);
   }
-  w.history.push({time:0,total:w.animals.length,multi:0,plants:w.animals.filter(a=>a.type==='plant').length});
+  w.history.push({time:0,total:w.animals.length,multi:0,plants:w.animals.filter(a=>a.type==='plant').length,
+    births:0,deaths:0,startSurvivors:w.animals.length});
   w.nextCensus=30;updateSun(w);initializeChronicle(w,{RADIUS,LAT});return w;
 }
 function basin(w,level){
@@ -454,8 +545,8 @@ export function step(w,dt){
     const a=w.animals[i];
     if(a.lastRoute)a.lastRoute.length=0;
     if(a.type==='plant'){
-      w.canopy[a.root]++;
-      if(roots[a.root]<0 || w.animals[roots[a.root]].energy<a.energy)roots[a.root]=i;
+      const site=feedingSite(w,a);w.canopy[site]++;
+      if(roots[site]<0 || w.animals[roots[site]].energy<a.energy)roots[site]=i;
       continue;
     }
     const lat=a.y/LAT,lon=a.x/RADIUS;
@@ -473,26 +564,30 @@ export function step(w,dt){
   w.wasteWater-=drained;w.freeWater+=drained;
   for(const b of w.animals){
     if(b.type==='plant'){
-      const k=b.root;b.age+=dt;b.lifetime+=dt;
+      const k=feedingSite(w,b),p=w.particles,support=b.supportGrain??b.root;
+      b.age+=dt;b.lifetime+=dt;
+      const lightAtRoot=rootLight(w,k);
+      const activity=p?.starterSites?clamp(lightAtRoot*3,0,1):1;
+      b.metabolicAge=(b.metabolicAge??b.lifetime-dt)+dt*(.24+.76*activity);
       recordHabitat(w,b,k);
       b.plantForm=plantForm(b.ecotype,w.height[k],w.sea,b.genes.leaf);
       const fitness=adaptationFitness(b.ecotype,w.height[k],w.sea,b.genes);
-      if(fitness<1){const stress=Math.min(b.energy,dt*.36*(1-fitness));
+      if(fitness<1){const stress=Math.min(b.energy,dt*(p?.starterSites ? .035+.20*activity : .36)*(1-fitness));
         traceTransfer(w,`energy:${b.id}`,`detritus:${k}`,stress,b.energy,'stress_waste',k,b.id);
         b.energy-=stress;w.detritus[k]+=stress;}
-      if(b.lifetime>=b.lifespan){
+      if(b.metabolicAge>=b.lifespan){
+        b.deathCause='senescence';
         traceTransfer(w,`energy:${b.id}`,`detritus:${k}`,b.energy,b.energy,'death_waste',k,b.id);
         w.detritus[k]+=b.energy;b.energy=0;}
       if(b.energy<=0)continue;
-      const lightAtRoot=rootLight(w,k);
-      const p=w.particles;
-      const support=b.supportGrain??k;
-      const source=p && support>=0?p.site[support]:k;
-      const rootMoisture=p && support>=0?Math.min(1,p.water[support]/(.14*Math.max(.015,p.mass[support]))):p?0:1;
+      const source=p?.starterSites?rootExchangeSite(p,support):p&&support>=0?p.site[support]:k;
+      b.exchangeSite=source;
+      const rootMoisture=p?.starterSites?wettedRootFraction(p,support,cellRadius(b),b.genes.wetness):
+        p&&support>=0?Math.min(1,p.water[support]/(.14*Math.max(.015,p.mass[support]))):p?0:1;
       const rootSupport=p && support>=0?Math.min(1,p.mass[support]/.09):p?0:1;
       const thermal=1/(1+((w.temperature[k]-(7+19*b.genes.warmth))/13)**2);
       const uptake=poreFeedingRate(w,b,support,source)*thermal*lightAtRoot*fitness*rootMoisture*rootSupport;
-      absorbAtRoot(w,b,Math.min(dt*uptake,Math.max(0,8-b.energy)),source);
+      absorbAtRoot(w,b,Math.min(dt*uptake,Math.max(0,8-b.energy)),source>=0?source:k,source>=0);
       const spent=Math.min(b.energy,dt*((lightAtRoot<.04?.009:.025)+(w.particles?.conditions.moisture===0?.12:0)));
       traceTransfer(w,`energy:${b.id}`,`detritus:${k}`,spent,b.energy,'metabolic_waste',k,b.id);
       b.energy-=spent;w.detritus[k]+=spent;
@@ -503,7 +598,9 @@ export function step(w,dt){
         attachCell(b,divisionEnvironment(w,b,k,w.canopy[k]));
         b.energy-=CELL_MASS;b.age=0;b.bud=0;
       }
-      if(b.bud>=1 && b.age>18 && w.animals.length+young.length<CAP){
+      if(p?.starterSites){
+        if(b.uptake>0)divideProducer(w,b,young);
+      }else if(b.bud>=1 && b.age>18 && w.animals.length+young.length<CAP){
         const p=offset(b.x,b.y,rand(-2,2),rand(-2,2));
         if(w.canopy[index(p.x,p.y)]>=2)continue;
         const seed=spawn(w,p.x,p.y,b);
@@ -535,6 +632,7 @@ export function step(w,dt){
     }
     b.sharing=Math.max(0,b.sharing-dt);if(!b.sharing)b.recipient=null;b.defending=Math.max(0,b.defending-dt);b.lifetime+=dt;
     if(b.lifetime>=b.lifespan){
+      b.deathCause='senescence';
       traceTransfer(w,`energy:${b.id}`,`detritus:${k}`,b.energy,b.energy,'death_waste',k,b.id);
       w.detritus[k]+=b.energy;b.energy=0;}
     if(b.energy<=0)continue;
@@ -706,18 +804,18 @@ export function step(w,dt){
   }else solveContacts(w,dt,{move:relaxContact,metric,RADIUS,LAT,onContact});
   w.animals=w.animals.filter(b=>{
     if(b.energy>0)return true;
-    const site=index(b.x,b.y);chronicleDeath(w,b,site);recordDeath(w,b,site);
+    const site=b.type==='plant'?feedingSite(w,b):index(b.x,b.y);chronicleDeath(w,b,site);recordDeath(w,b,site);
     if(b.plantSlot)w.plantSlots.delete(b.plantSlot);
     for(const a of b.bonds)a.bonds.delete(b);b.bonds.clear();b.group=null;
     w.wasteWater+=b.water;w.deaths++;
     if(b.rootStock){
-      traceTransfer(w,`stock:${b.id}`,`detritus:${b.root}`,b.rootStock.amount,
-        b.rootStock.amount,'unused_organic',b.root,b.rootStock.carrierId);
-      w.detritus[b.root]+=b.rootStock.amount;
+      traceTransfer(w,`stock:${b.id}`,`detritus:${site}`,b.rootStock.amount,
+        b.rootStock.amount,'unused_organic',site,b.rootStock.carrierId);
+      w.detritus[site]+=b.rootStock.amount;
     }
     traceTransfer(w,`body:${b.id}`,`remains:${b.id}`,CELL_MASS*b.cells,
-      CELL_MASS*b.cells,'body_remains',index(b.x,b.y),b.id);
-    w.remains.push({sourceId:b.id,x:b.x,y:b.y,angle:b.angle,form:formIndex(b.genes),k:index(b.x,b.y),
+      CELL_MASS*b.cells,'body_remains',site,b.id);
+    w.remains.push({sourceId:b.id,x:b.x,y:b.y,angle:b.angle,form:formIndex(b.genes),k:site,
       cells:b.cells,parts:bodyParts(b),crawl:b.crawl?{position:{...b.crawl.position},frame:{...b.crawl.frame}}:undefined,contactOffset:b.contactOffset?{...b.contactOffset}:undefined,depth:b.depth,amount:CELL_MASS*b.cells,fraction:1,type:b.type});
     release(w,b);w.sediment+=b.load;return false;
   });
@@ -752,9 +850,14 @@ export function step(w,dt){
     }
   }
   if(w.time>=w.nextCensus){
-    let multi=0,plants=0;
-    for(const a of w.animals){if(a.cells>1)multi++;if(a.type==='plant')plants++;}
-    w.history.push({time:w.time,total:w.animals.length,multi,plants});
+    let multi=0,plants=0,startSurvivors=0;
+    for(const a of w.animals){
+      if(a.cells>1)multi++;
+      if(a.type==='plant')plants++;
+      if(w.genealogy?.get(a.id)?.bornAt===0)startSurvivors++;
+    }
+    w.history.push({time:w.time,total:w.animals.length,multi,plants,
+      births:w.births,deaths:w.deaths,startSurvivors});
     w.nextCensus+=w.censusInterval;
   }
   advanceHydrology(w,dt);

@@ -1,6 +1,6 @@
 // Living mineralizing tissue. Grain-bound food steers growth. The sole mass
 // source is the producer's energy pool after root assimilation (nutrition.js).
-import {bodyPosition, bodyFrame, randomUnit} from './particle-world.js';
+import {bodyPosition, bodyFrame, randomUnit, rootExchangeSite} from './particle-world.js';
 import {traceTransfer} from './material-trace.js';
 import {bodyParts,cellRadius} from './body.js';
 
@@ -192,12 +192,19 @@ function frontierGrain(index,point,range){
   return nearest;
 }
 
+function rootEnvironment(w,body){
+  const p=w.particles,grain=body.supportGrain??body.root;
+  if(!(p.mass[grain]>0))return {site:body.root,wet:0,light:0};
+  const source=p.starterSites?rootExchangeSite(p,grain):p.site[grain];
+  const site=source>=0?source:p.site[grain];
+  return {site,wet:Math.min(1,p.water[grain]/(.035+.22*p.mass[grain])),
+    light:w.sun[site]*(1-.45*(w.cloud?.[site]??0))};
+}
 function tissueFrame(w,body){
-  const k=body.root,p=w.particles,f=bodyFrame(w,body);
+  const f=bodyFrame(w,body);
   const outward={x:f.ux,y:f.uy,z:f.uz},east={x:f.ex,y:f.ey,z:f.ez},north={x:f.nx,y:f.ny,z:f.nz};
   const angle=body.angle??0,along=blend(east,Math.cos(angle),north,Math.sin(angle));
-  const wet=Math.min(1,p.water[k]/(.035+.22*p.mass[k])),light=w.sun[k]*(1-.45*(w.cloud?.[k]??0));
-  return {outward,along,side:unit(cross(outward,along)),wet,light};
+  return {outward,along,side:unit(cross(outward,along)),...rootEnvironment(w,body)};
 }
 const contactTolerance=.0002;
 const secretion=(r,wet,light,adhesion)=>4*Math.PI*r**2*(.12+.92*wet)*(.18+.82*light)*(.22+.78*adhesion);
@@ -207,7 +214,7 @@ const reserveFor=b=>b.genes?.adhesion>.42&&b.age>6&&b.bud>.24&&b.cells<6?6.65:.5
 // shared reserve. A site may supply several colonies only within one flux budget.
 function contactBuilders(w,net,elapsed){
   const receivers=new Map(),index=new Map(),pitch=1.4;
-  receivers.founders=new Map();
+  receivers.founders=new Map();receivers.cells=[];
   let maxRadius=0;
   if(!net.segments.length)return receivers;
   for(const body of w.animals){
@@ -224,6 +231,7 @@ function contactBuilders(w,net,elapsed){
         z:pos.z+e*frame.ez+n*frame.nz+u*frame.uz,
         remaining:Math.min(assimilated/parts.length,Math.max(0,body.energy-reserveFor(body))/parts.length,
           elapsed*secretion(part.r,wet,light,body.genes?.adhesion??.5))};
+      receivers.cells.push(cell);
       if(i===0)receivers.founders.set(body.id,cell);
       maxRadius=Math.max(maxRadius,cell.r);
       const k=key(cell.x,cell.y,cell.z,pitch);
@@ -266,6 +274,147 @@ function contactBuilders(w,net,elapsed){
   return receivers;
 }
 
+// A dead founder keeps its material and compartment identities. Attached kin
+// can replace lost wall at the point of contact and along its unbroken ribs.
+// Only recently assimilated material in the donor's actual reserve is eligible.
+function kinRenewal(w,net,builders,fresh,severed,solids){
+  const plans=new Map(),families=new Set();
+  for(const owner of net.owners.values())if(!owner.present)families.add(owner.family);
+  if(!families.size||!fresh.size)return plans;
+  const donors=new Map(),fedFamilies=new Set(),pitch=1.4,p=w.particles;
+  let maxRadius=0;
+  for(const cell of builders.cells){
+    const b=cell.body,family=b.lineageId??b.id;
+    if(!families.has(family)||!fresh.has(b.id)||!(cell.remaining>0))continue;
+    const support=b.supportGrain??b.root;
+    if(!(p.mass[support]>0))continue;
+    if(b.supportGrain===undefined){
+      const rootCell=builders.founders.get(b.id),root=b.bodyPose?.[0]??rootCell;
+      if(Math.hypot(root.x-p.x[support],root.y-p.y[support],root.z-p.z[support])>
+        rootCell.r+p.radius[support]+contactTolerance)continue;
+    }
+    const point=b.bodyPose?.[cell.i]??cell,k=key(point.x,point.y,point.z,pitch);
+    if(!donors.has(k))donors.set(k,[]);
+    donors.get(k).push({point,cell});fedFamilies.add(family);maxRadius=Math.max(maxRadius,cell.r);
+  }
+  if(!donors.size)return plans;
+  const links=new Map(),byRib=new Map(),faces=new Map();
+  for(const e of net.segments){
+    if(!fedFamilies.has(e.family)||net.owners.get(e.ownerId)?.present||severed.has(e.id)||!(e.mass>0)||
+      (e.kind&&(e.mid?e.encroached:intersectsSolid(solids,e.a,e.b,null,e.radius))))continue;
+    byRib.set(e.id,e);
+    for(const node of [e.a,e.b]){
+      if(!links.has(node))links.set(node,[]);links.get(node).push(e);
+    }
+  }
+  for(const f of net.patches){
+    if(f.encroached||!f.ribs.every(id=>byRib.has(id)))continue;
+    const head=f.ribs[0];if(!faces.has(head))faces.set(head,[]);faces.get(head).push(f);
+  }
+  const seen=new Set();
+  for(const first of byRib.values()){
+    if(seen.has(first))continue;
+    const queue=[first],parts=[],contacts=new Map();seen.add(first);
+    function probe(part,centre,radius,gapAt){
+      nearby(donors,centre,radius+maxRadius+contactTolerance,pitch,({point,cell})=>{
+        if((cell.body.lineageId??cell.body.id)!==first.family)return;
+        const gap=gapAt(point)-cell.r;
+        if(gap>contactTolerance)return;
+        const previous=contacts.get(cell.token);
+        if(!previous||gap<previous.gap)contacts.set(cell.token,{cell,gap,entry:part.id,lamina:!!part.ribs});
+      });
+    }
+    for(let i=0;i<queue.length;i++){
+      const e=queue[i];parts.push(e);
+      for(const node of [e.a,e.b])for(const next of links.get(node)){
+        if(seen.has(next)||next.ownerId!==first.ownerId)continue;
+        seen.add(next);queue.push(next);
+      }
+      const m=e.mid??middle(e.a,e.b);
+      probe(e,m,Math.max(distance(m,e.a),distance(m,e.b))+e.radius,c=>Math.sqrt(Math.min(
+        segmentDistanceSquared(c.x,c.y,c.z,e.a,m),segmentDistanceSquared(c.x,c.y,c.z,m,e.b)))-e.radius);
+      for(const f of faces.get(e.id)??[]){
+        parts.push(f);
+        const ring=f.center&&f.edgeMids?triangleFan(f):[f.a,f.b,f.c],centre=f.center??f.a;
+        const reach=Math.max(...ring.map(v=>distance(v,centre)))+.5*f.thickness;
+        probe(f,centre,reach,c=>{
+          let d=triangleDistanceSquared(c.x,c.y,c.z,f.a,f.b,f.c);
+          if(f.center&&f.edgeMids){
+            d=Infinity;
+            for(let j=0;j<6;j++)d=Math.min(d,triangleDistanceSquared(c.x,c.y,c.z,ring[j],ring[(j+1)%6],centre));
+          }
+          return Math.sqrt(d)-.5*f.thickness;
+        });
+      }
+    }
+    if(!contacts.size)continue;
+    const rows=[...contacts.values()],total=parts.reduce((v,part)=>v+part.mass,0);
+    for(const part of parts)plans.set(part,{rows,share:part.mass/total});
+  }
+  return plans;
+}
+// A hydrated producer turns over material to maintain turgor and repair its
+// cell walls even between meals. Exposed area determines leakage; wall mass
+// adds a basal demand. Disconnected compartments cannot draw on this reserve.
+function maintainRootedWalls(w,net,elapsed,bodies,severed,solids){
+  const links=new Map(),fed=new Set(),expenses=new Map();
+  for(const e of net.segments){
+    if(!bodies.has(e.ownerId)||severed.has(e.id)||!(e.mass>0)||
+      (e.kind&&(e.mid?e.encroached:intersectsSolid(solids,e.a,e.b,null,e.radius))))continue;
+    for(const n of [e.a,e.b]){
+      if(!links.has(n))links.set(n,[]);links.get(n).push(e);
+    }
+  }
+  for(const [id,b] of bodies){
+    const owner=net.owners.get(id),root=owner.root;
+    if(!links.has(root))continue;
+    const queue=[root],seen=new Set(queue),expense={rate:0,b,owner};expenses.set(id,expense);
+    for(let i=0;i<queue.length;i++)for(const e of links.get(queue[i])??[]){
+      if(e.ownerId!==id||fed.has(e.id))continue;
+      fed.add(e.id);
+      expense.rate+=.015*e.mass+.0008*(2*Math.PI*e.radius*e.restLength);
+      for(const n of [e.a,e.b])if(!seen.has(n)){seen.add(n);queue.push(n);}
+    }
+  }
+  for(const f of net.patches){
+    if(!f.encroached&&f.ribs.every(id=>fed.has(id))){
+      const area=f.surfaceArea??areaOf(f.a,f.b,f.c),relaxed=f.relaxedArea??f.restArea;
+      if(area>=.018&&area<=2.8*relaxed)expenses.get(f.ownerId).rate+=.015*f.mass+.0008*2*area;
+    }
+  }
+  for(const {b,owner,rate} of expenses.values()){
+    const demand=rate*elapsed;if(!(demand>0))continue;
+    const env=rootEnvironment(w,b),water=env.wet/(.08+env.wet);
+    const paid=Math.min(demand*water,Math.max(0,b.energy-.4));
+    const supported=paid/demand;
+    // Unpaid and dehydrated wall lies between viable tissue and basal decay.
+    owner.loss=-Math.expm1(-.16*elapsed)*(1-supported);
+    owner.supply=Math.min(1,(owner.supply??0)+supported);
+    if(!(paid>0))continue;
+    traceTransfer(w,'energy:'+b.id,'detritus:'+env.site,paid,b.energy,'metabolic_waste',env.site,b.id);
+    b.energy-=paid;w.detritus[env.site]+=paid;net.wallUpkeep=(net.wallUpkeep??0)+paid;
+  }
+  return fed;
+}
+
+function replaceWall(w,net,part,pool,loss,plan,fresh){
+  if(!plan)return;
+  for(const row of plan.rows){
+    const c=row.cell,b=c.body,account=fresh.get(b.id);
+    // Each compartment receives at most its proportional share. A real cell
+    // touching two unconnected fragments still shares one finite source.
+    const paid=Math.min(loss,c.remaining,Math.max(0,b.energy-reserveFor(b)),account.left,account.flow*plan.share);
+    if(!(paid>1e-10))continue;
+    traceTransfer(w,'energy:'+b.id,pool,paid,b.energy,'filament_growth',part.site,b.id,part.ownerId);
+    b.energy-=paid;c.remaining-=paid;account.left-=paid;part.mass+=paid;net.invested+=paid;
+    const owner=net.owners.get(b.id);owner.credit=Math.max(0,owner.credit-paid);
+    if(!c.i)owner.wallCredit=Math.max(0,owner.wallCredit-paid);
+    net.kinInvestment=(net.kinInvestment??0)+paid;
+    net.lastRenewal={time:w.time,ownerId:part.ownerId,donorId:b.id,cell:c.i,entry:row.entry,
+      entryKind:row.lamina?'lamina':'rib',gap:row.gap,pool,amount:paid};
+    loss-=paid;if(loss<=1e-10)break;
+  }
+}
 // Follow only surviving edges from the contacted vessel to the selected front.
 // Hydraulic attenuation limits the amount that can be delivered this step.
 function cooperationPlan(edges,front,rows){
@@ -317,7 +466,7 @@ function investTissue(w,net,owner,body,compartment,pool,amount,plan){
 const ribMass=(span,radius)=>span*Math.PI*radius*radius;
 function addRib(w,net,owner,body,edges,tips,a,b,radius,kind,joined=false,plan=null){
   const span=distance(a,b),mass=ribMass(span,radius);
-  const e={id:++net.serial,ownerId:body.id,family:owner.family,site:body.root,a,b,kind,
+  const e={id:++net.serial,ownerId:body.id,family:owner.family,site:rootEnvironment(w,body).site,a,b,kind,
     mass,restLength:span,radius,joined,adjacent:0};
   investTissue(w,net,owner,body,e,'filament:'+e.id,mass,plan);
   edges.push(e);net.segments.push(e);indexTip(tips,b);
@@ -411,7 +560,7 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
   const vacancy=vacantFacet(owner,chosen),recorded=occupied.get(vacancy.u+','+vacancy.v);
   const a=chosen.a,b=chosen.b,m=middle(a,b),edgeAxis=unit(vector(a,b));
   const grain=frontierGrain(solids,m,1.9),p=w.particles;
-  const site=grain<0?body.root:p.site[grain];
+  const site=grain<0?env.site:p.site[grain];
   const localWet=grain<0?0:Math.min(1,p.water[grain]/(.035+.22*p.mass[grain]));
   const waterFront=grain<0?null:unit({x:p.x[grain]-m.x,y:p.y[grain]-m.y,z:p.z[grain]-m.z});
   const opposite=chosen.opposite;
@@ -800,7 +949,7 @@ export function advanceLivingNetwork(w,dt) {
   const founderArea=new Map();
   if(sheets)for(const f of net.patches)if(!f.builders?.length)
     founderArea.set(f.ownerId,(founderArea.get(f.ownerId)??0)+(f.surfaceArea??f.restArea));
-  const active=[];
+  const active=[],fresh=new Map(),liveGrowers=new Map();
   for (const body of w.animals) {
     if (body.type!=='plant' || !(body.energy>0)) continue;
     let owner=net.owners.get(body.id);
@@ -813,22 +962,23 @@ export function advanceLivingNetwork(w,dt) {
       net.owners.set(body.id,owner);
     }
     const flow=Math.max(0,total-owner.absorbed);
+    if(flow>0)fresh.set(body.id,{flow,left:flow});
     owner.absorbed=total;
     if(sheets){
-      const k=body.root,p=w.particles;
-      const wet=Math.min(1,p.water[k]/(.035+.22*p.mass[k]));
+      liveGrowers.set(body.id,body);
+      const {wet,light}=rootEnvironment(w,body);
       owner.supply=Math.min(1,4.7*flow/elapsed)*(.18+.82*wet);
       // A single cell has finite membrane area. Maintaining its previous
       // lamina occupies secretion sites. Additional contacting cells bring
       // their own working surfaces and independently debited body reserves.
-      const r=cellRadius(body),light=w.sun[k]*(1-.45*(w.cloud?.[k]??0));
+      const r=cellRadius(body);
       const rate=Math.max(0,secretion(r,wet,light,body.genes?.adhesion??.5)-.021*(founderArea.get(body.id)??0));
       owner.wallCredit=Math.min(.12+4*Math.PI*r*r,(owner.wallCredit??0)+elapsed*rate);
       const activation=flow/(.012+flow),reserve=Math.max(0,body.energy-1.15);
       // A recent meal and water permit mobilisation of stored biomass. Credit
       // is only spending permission; every rib and facet separately debits it.
       owner.credit=Math.min(1.35,owner.credit*Math.exp(-elapsed*.52)+
-        1.55*flow+reserve*.21*activation*(.28+.72*wet)*(.3+.7*w.sun[k]));
+        1.55*flow+reserve*.21*activation*(.28+.72*wet)*(.3+.7*light));
     }else owner.credit=Math.min(.10,owner.credit*Math.exp(-elapsed*.3)+.23*flow);
     const oldX=owner.root.x,oldY=owner.root.y,oldZ=owner.root.z;
     bodyPosition(w,body,owner.root);
@@ -855,6 +1005,8 @@ export function advanceLivingNetwork(w,dt) {
     }
   }
   const severed=relaxLivingRibs(net,solids);
+  const connected=sheets?maintainRootedWalls(w,net,elapsed,liveGrowers,severed,solids):null;
+  const renewals=sheets?kinRenewal(w,net,builders,fresh,severed,solids):null;
   for(const edge of net.segments){
     const owner=net.owners.get(edge.ownerId),tip=edge.b;
     let reachable=fedNodes.get(owner.id);
@@ -866,7 +1018,7 @@ export function advanceLivingNetwork(w,dt) {
     const occluded=solids&&edge.kind&&(edge.mid?edge.encroached:intersectsSolid(solids,edge.a,tip,null,edge.radius));
     if(occluded)net.contactBreaks=(net.contactBreaks??0)+1;
     // The second rib of a triangle can bring sap from its other end.
-    const supplied=(reachable.has(edge.a.id)||(edge.kind&&reachable.has(tip.id)))&&!torn&&!occluded;
+    const supplied=connected?connected.has(edge.id):(reachable.has(edge.a.id)||(edge.kind&&reachable.has(tip.id)))&&!torn&&!occluded;
     if(supplied){reachable.add(tip.id);reachable.add(edge.a.id);}
     if(edge.kind){
       let pressure=pressures.get(owner.id);
@@ -885,6 +1037,7 @@ export function advanceLivingNetwork(w,dt) {
       traceTransfer(w,`filament:${edge.id}`,`detritus:${edge.site}`,released,edge.mass,
         torn||occluded?'filament_rupture':'filament_decay',edge.site,edge.ownerId);
       edge.mass-=released; w.detritus[edge.site]+=released; net.returned+=released;
+      if(!torn&&!occluded)replaceWall(w,net,edge,'filament:'+edge.id,released,renewals?.get(edge),fresh);
     }
     if (!edge.mass) continue;
     edge.radius=Math.sqrt(edge.mass/(Math.PI*Math.max(.01,distance(edge.a,edge.b))));
@@ -911,7 +1064,7 @@ export function advanceLivingNetwork(w,dt) {
       const demand=.045+.17*(w.sun?.[patch.site]??0)+.20*Math.max(0,area/relaxed-1);
       const deficit=Math.max(0,1-support/demand);
       const interior=ribs.filter(r=>(r?.previouslyAdjacent??0)>1).length>=2;
-      const loss=owner?.present?Math.max(owner.loss,-Math.expm1(-(interior?.20:.022)*elapsed*deficit)):-Math.expm1(-.48*elapsed);
+      const loss=owner?.present&&patch.ribs.every(id=>connected?.has(id))?Math.max(owner.loss,-Math.expm1(-(interior?.20:.022)*elapsed*deficit)):-Math.expm1(-.48*elapsed);
       const starved=interior && owner?.present && !torn && deficit>.15 && patch.mass/Math.max(.01,area)<.017;
       const rate=torn||starved?1:loss;
       if(rate>0){
@@ -919,6 +1072,7 @@ export function advanceLivingNetwork(w,dt) {
         traceTransfer(w,`lamina:${patch.id}`,`detritus:${patch.site}`,released,patch.mass,
           torn?'filament_rupture':'filament_decay',patch.site,patch.ownerId);
         patch.mass-=released;w.detritus[patch.site]+=released;net.returned+=released;
+        if(!torn&&!starved)replaceWall(w,net,patch,'lamina:'+patch.id,released,renewals?.get(patch),fresh);
       }
       if(!(patch.mass>0)){
         if(torn)net.tornPatches=(net.tornPatches??0)+1;

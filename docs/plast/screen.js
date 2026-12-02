@@ -72,7 +72,7 @@ function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
 function startEpoch(){
   if(epochWorker)return;
   paused=false;acc=0;playLabel();
-  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=sediment',import.meta.url),{type:'module'});
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=cycles-1',import.meta.url),{type:'module'});
   $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
   worker.onmessage=({data})=>{
     if(worker!==epochWorker)return;
@@ -168,6 +168,7 @@ $('layer').onchange=mapKey;mapKey();
 
 let last=0,acc=0,pointer=null;
 function reset(options){
+  timeline.update(null);
   stopEpoch(); speed=Number($('speed').value)||1;if($('speed').value==='epochs')$('speed').value='1';
   lineRoot=shownEvents=shownPerson=followed=selection=null;
   measuring=false;$('hint').hidden=true;lastCensus=-Infinity;
@@ -633,7 +634,7 @@ function dispatchClock(){
   if(ticks<Math.max(1,Math.floor(speed*interval/clockStep))||liveClock?.busy)return;
   if(!liveClock){
     let worker;
-    try{worker=new Worker(new URL('./epoch-worker.js?v=sediment',import.meta.url),{type:'module'});}
+    try{worker=new Worker(new URL('./epoch-worker.js?v=cycles-1',import.meta.url),{type:'module'});}
     catch{clockDisabled=true;return;}
     const session=liveClock={worker,busy:false,source:null,trace:null};
     worker.onmessage=({data})=>{

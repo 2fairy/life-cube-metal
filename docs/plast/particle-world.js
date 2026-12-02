@@ -1,3 +1,4 @@
+import {diffusePoreFood} from './pore-solutes.js';
 import {cellRadius} from './body.js';
 import {depositStarterBed,starterFrames} from './starter-deposit.js?v=ground-contact';
 import {points, neighbors, size, cell} from './surface.js?v=geodesic2';
@@ -45,6 +46,43 @@ export function materialContact(p,a,b){
   const wetRadius=k=>p.water[k]>0 ? Math.cbrt((p.mass[k]+p.water[k])/sphereVolume) : p.radius[k];
   const reach=wetRadius(a)+wetRadius(b);
   return dx*dx+dy*dy+dz*dz<=reach*reach+1e-10;
+}
+
+// Ambient food is stored at basal addresses. An advected grain with that
+// address can exchange solute with the reservoir only while their wet
+// envelopes touch, or while it is touching a different local basal carrier.
+const rootAccess=new WeakMap();
+export function rootExchangeSite(p,q){
+  if(!p||!(p.mass[q]>0))return -1;
+  const basal=p.substrateCount??Math.min(size,p.used??p.count);
+  if(q<basal)return q;
+  const home=p.site[q];
+  if(home<basal&&materialContact(p,q,home))return home;
+  // Look beyond logical neighbours at a fold. The spatial index contains
+  // only basal carriers; every candidate still has to pass today's wet gap.
+  let cache=rootAccess.get(p);
+  if(!cache||cache.revision!==p.revision){
+    const heads=new Map(),next=new Int32Array(basal);
+    let largest=0;
+    for(let i=0;i<basal;i++)if(p.mass[i]>0){
+      const h=key(Math.floor(p.x[i]/pitch),Math.floor(p.y[i]/pitch),Math.floor(p.z[i]/pitch));
+      next[i]=heads.get(h)??-1;heads.set(h,i);
+      largest=Math.max(largest,Math.cbrt((p.mass[i]+p.water[i])/sphereVolume));
+    }
+    cache={heads,next,largest,revision:p.revision};rootAccess.set(p,cache);
+  }
+  const x=p.x[q],y=p.y[q],z=p.z[q],reach=cache.largest+Math.cbrt((p.mass[q]+p.water[q])/sphereVolume)+.0001;
+  let site=-1,best=Infinity;
+  const bx=Math.floor((x+reach)/pitch),by=Math.floor((y+reach)/pitch),bz=Math.floor((z+reach)/pitch);
+  for(let iz=Math.floor((z-reach)/pitch);iz<=bz;iz++)for(let iy=Math.floor((y-reach)/pitch);iy<=by;iy++)
+    for(let ix=Math.floor((x-reach)/pitch);ix<=bx;ix++){
+      for(let j=cache.heads.get(key(ix,iy,iz))??-1;j>=0;j=cache.next[j]){
+        if(!materialContact(p,q,j))continue;
+        const gap=Math.hypot(x-p.x[j],y-p.y[j],z-p.z[j])-p.radius[j]-p.radius[q];
+        if(gap<best){best=gap;site=j;}
+      }
+    }
+  return site;
 }
 
 export function initializeParticles(w, conditions) {
@@ -822,7 +860,16 @@ export function advanceParticles(w,dt) {
   const p=w.particles;if(!p || !(dt>0))return;
   // Metabolic work is integrated at the ecology rate; geometry is relaxed in
   // finite 0.5-second batches. A dormant world has no perpetual noise source.
-  for(const a of w.animals) if(a.type==='plant' && a.energy>0) p.activity[a.root]+=Math.max(0,a.uptake||0);
+  for(const a of w.animals){
+    if(a.type!=='plant'||!(a.energy>0&&a.uptake>0))continue;
+    const q=a.supportGrain;
+    if(!(q>=0&&p.mass[q]>0))continue;
+    const k=rootExchangeSite(p,q);
+    if(k>=0){p.activity[k]+=a.uptake;continue;}
+    const work=p.parcelWork??=new Map();
+    const parcel=work.get(q)??{amount:0,owner:a.id};
+    parcel.amount+=a.uptake;parcel.owner=a.id;work.set(q,parcel);
+  }
   p.clock+=dt;let previous;
   while(p.clock>=.5-1e-10){
     p.clock-=.5;p.pass++;
@@ -836,11 +883,16 @@ function evolveDeposit(w){
   const p=w.particles,c=p.conditions,cache=spatialHash(p);
   const previous=rememberPositions(p);
   const owners=cache.roots;owners.fill(-1);
-  for(const a of w.animals)if(a.type==='plant'&&a.energy>0)owners[a.root]=a.id;
+  for(const a of w.animals)if(a.type==='plant'&&a.energy>0){
+    const k=rootExchangeSite(p,a.supportGrain);
+    if(k>=0)owners[k]=a.id;
+  }
   relaxSubstrate(w,cache);
   propagateRoots(w,owners);
   for(let i=0;i<p.used;i++){
-    const k=p.site[i], fuel=p.activity[k], q=p.bond[i];
+    const k=p.site[i],q=p.bond[i],parcel=p.parcelWork?.get(i);
+    const local=p.activity[k]>0&&materialContact(p,i,k)?p.activity[k]:0;
+    const fuel=local+(parcel?.amount??0);
     if(i<size){
       // Wetting and drying exchange actual volumes with local runoff or air/sea.
       const capacity=retention(p,i)*c.moisture;
@@ -868,14 +920,15 @@ function evolveDeposit(w){
         seat(p,i,q);
         // Active producers cement mineral from the touching donor into peripheral
         // grains. Volume becomes radius via the unit-density sphere equation.
-        if(fuel>.0001 && p.mass[q]>.012){
+        if(fuel>.0001 && p.mass[q]>.012&&materialContact(p,i,q)){
           const m=Math.min(.14*p.mass[q],.36*fuel,.13);
           transportTexture(p,q,i,m);
           p.mass[q]-=m;p.mass[i]+=m;
           p.radius[q]=Math.cbrt(p.mass[q]/sphereVolume);p.radius[i]=Math.cbrt(p.mass[i]/sphereVolume);
-          p.activity[k]-=m/.36;
+          const work=m/.36,take=Math.min(work,local);
+          p.activity[k]-=take;if(parcel)parcel.amount-=work-take;
           p.stats.erodedMass+=m;p.stats.accretedMass+=m;
-          logEvent(w,'accretion',i,q,m,{donorGrain:q,receiverGrain:i,producer:owners[k],sourceSite:p.site[q],targetSite:k});
+          logEvent(w,'accretion',i,q,m,{donorGrain:q,receiverGrain:i,producer:parcel?.owner??owners[k],sourceSite:p.site[q],targetSite:k});
         }
       }
       continue;
@@ -910,8 +963,12 @@ function evolveDeposit(w){
   }
   updateGrainSupport(p);
   advanceCapillaries(p,.5,p.pass%4===0);
+  p.stats.poreSoluteTransfer=(p.stats.poreSoluteTransfer??0)+diffusePoreFood(w,.5);
   if(p.pass%4===0)surfaceFrames(p);
   for(let k=0;k<size;k++)p.activity[k]*=.72;
+  if(p.parcelWork)for(const [i,parcel] of p.parcelWork){
+    parcel.amount*=.72;if(parcel.amount<.00001)p.parcelWork.delete(i);
+  }
   p.revision++;
   return previous;
 }
@@ -1008,7 +1065,7 @@ function propagateRoots(w, owners){
     if(parent===k && neighbors[k].some(j=>p.bedwork[j]>1.14*p.bedwork[k]))continue;
     let donor=k;
     for(const j of neighbors[k]){
-      if(p.mass[j]>p.mass[donor] && p.bound[j] && length(p,k,j)<=1.32*(p.radius[k]+p.radius[j]))donor=j;
+      if(p.mass[j]>p.mass[donor] && p.bound[j] && materialContact(p,k,j))donor=j;
     }
     const mass=Math.min(.58,p.bedwork[k]*1.7,.30*Math.max(0,p.mass[donor]-.012));
     if(mass<.045)continue;
@@ -1019,7 +1076,7 @@ function propagateRoots(w, owners){
     let link=parent, hops=0;
     for(;link!==k && hops<40;hops++){
       const next=p.bond[link];
-      if(next<0 || !p.bound[link] || length(p,link,next)>1.8*(p.radius[link]+p.radius[next])+.08)break;
+      if(next<0 || !p.bound[link] || !materialContact(p,link,next))break;
       link=next;
     }
     if(link!==k){p.rootTip[k]=k;continue;}

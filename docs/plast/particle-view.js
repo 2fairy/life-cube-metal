@@ -191,17 +191,72 @@ export function renderer(canvas){
       mark(from.x+t*dx,from.y+t*dy,z,width,hue(pal,depthTone(z)+.35),i*2<n?id:other);
     }
   }
-  function triangle(a,b,c,ink,id){
+  function triangle(a,b,c,ink,id,opacity=1){
     const dx=b.x-a.x,dy=b.y-a.y,ex=c.x-a.x,ey=c.y-a.y,det=dx*ey-dy*ex;
     if(Math.abs(det)<.01)return;
     const left=Math.max(0,Math.ceil(Math.min(a.x,b.x,c.x))),right=Math.min(cols-1,Math.floor(Math.max(a.x,b.x,c.x)));
     const top=Math.max(0,Math.ceil(Math.min(a.y,b.y,c.y))),bottom=Math.min(rows-1,Math.floor(Math.max(a.y,b.y,c.y)));
     for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++){
       const u=((x-a.x)*ey-(y-a.y)*ex)/det,v=((y-a.y)*dx-(x-a.x)*dy)/det;
-      if(u>=0&&v>=0&&u+v<=1)write(x,y,a.z+u*(b.z-a.z)+v*(c.z-a.z),ink,id);
+      if(u<0||v<0||u+v>1)continue;
+      const z=a.z+u*(b.z-a.z)+v*(c.z-a.z),at=y*cols+x;
+      if(z<depth[at])continue;
+      if(opacity===1)pixels[at]=ink;
+      else{
+        const under=pixels[at];
+        const channel=shift=>{
+          const before=(under>>>shift)&255,after=(ink>>>shift)&255;
+          return Math.round(before+(after-before)*opacity);
+        };
+        pixels[at]=hex(channel(0),channel(8),channel(16));
+      }
+      ids[at]=id;depth[at]=z;
     }
   }
   let lastPacking=null,packing,gritOrigin,siteMass,foodBands,visibleSites,foodRevision=0;
+  // A coarse, fixed-direction relief light reads the solid bed. Rasterize
+  // sphere depths in light space once per mineral revision; no screen-space
+  // outline, opacity, extra geometry or change to the picking buffer is needed.
+  let relief,lightU,lightV,lightZ,roof;
+  function updateBedRelief(){
+    const n=p.used??p.count;
+    if(relief?.length!==p.count){
+      relief=new Float32Array(p.count);lightU=new Float32Array(p.count);
+      lightV=new Float32Array(p.count);lightZ=new Float32Array(p.count);
+    }
+    let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity;
+    for(let i=0;i<n;i++)if(p.mass[i]>0){
+      const x=p.x[i],y=p.y[i],z=p.z[i],r=p.radius[i];
+      const u=lightU[i]=.6*x-.8*z,v=lightV[i]=.48*x+.8*y+.36*z;
+      lightZ[i]=.64*x-.6*y+.48*z;
+      u0=Math.min(u0,u-r);u1=Math.max(u1,u+r);v0=Math.min(v0,v-r);v1=Math.max(v1,v+r);
+    }
+    if(!Number.isFinite(u0))return;
+    const pitch=Math.max(.31,(u1-u0)/256,(v1-v0)/256),unit=1/pitch;
+    const ox=Math.floor(u0*unit)-2,oy=Math.floor(v0*unit)-2;
+    const wid=Math.ceil(u1*unit)-ox+3,hei=Math.ceil(v1*unit)-oy+3;
+    if(!roof||roof.length<wid*hei)roof=new Float32Array(wid*hei);
+    roof.fill(-Infinity,0,wid*hei);
+    for(let i=0;i<n;i++)if(p.mass[i]>0){
+      const x=lightU[i]*unit-ox,y=lightV[i]*unit-oy,r=p.radius[i]*unit,rr=r*r,z=lightZ[i];
+      for(let j=Math.ceil(y-r);j<=y+r;j++){
+        const dy=j-y,rrRow=rr-dy*dy,h=Math.sqrt(rrRow),row=j*wid;
+        for(let k=Math.ceil(x-h);k<=x+h;k++){
+          const dx=k-x,top=z+pitch*Math.sqrt(Math.max(0,rrRow-dx*dx)),at=row+k;
+          if(top>roof[at])roof[at]=top;
+        }
+      }
+    }
+    for(let i=0;i<n;i++)if(p.mass[i]>0){
+      const x=Math.round(lightU[i]*unit)-ox,y=Math.round(lightV[i]*unit)-oy;
+      const at=y*wid+x,r=p.radius[i],near=lightZ[i]+r+.12,inv=1/(.65+.65*r);
+      // A five-tap footprint straddles both sides of a narrow crevice.
+      const blocked=.36*saturate((roof[at]-near)*inv)+.16*(saturate((roof[at-1]-near)*inv)+
+        saturate((roof[at+1]-near)*inv)+saturate((roof[at-wid]-near)*inv)+saturate((roof[at+wid]-near)*inv));
+      const k=p.site[i],incidence=p.ux ? .64*p.ux[k]-.6*p.uy[k]+.48*p.uz[k]:0;
+      relief[i]=.46+.76*incidence-1.62*blocked;
+    }
+  }
   function refreshFood(w){
     grainPacking(w);
     let changed=false;
@@ -220,7 +275,7 @@ export function renderer(canvas){
     // Fix each mineral's texture when this deposit first enters the view.
     // Moving a loose grain carries its grit and exposes another side on orbit.
     if(lastPacking?.[0]!==p)gritOrigin=[p.x.slice(),p.y.slice(),p.z.slice()];
-    lastPacking=[p,p.revision];
+    lastPacking=[p,p.revision];updateBedRelief();
     if(packing?.length===p.count)packing.fill(0);else packing=new Uint8Array(p.count);
     if(siteMass?.length!==w.food.length){
       siteMass=new Float32Array(w.food.length);foodBands=new Uint8Array(w.food.length);visibleSites=new Uint8Array(w.food.length);
@@ -273,7 +328,7 @@ export function renderer(canvas){
       const n=Math.min(96,Math.max(1,Math.ceil(25*r*r))),offset=(i*67)&1023;
       const side=-.50*(p.x[i]*frame[0][0]+p.y[i]*frame[0][1]+p.z[i]*frame[0][2])/reach-
         .62*(p.x[i]*frame[1][0]+p.y[i]*frame[1][1]+p.z[i]*frame[1][2])/reach;
-      const tone=depthTone(cz)+side,diameter=clamp(rp/(Math.sqrt(n)*.88),1,2.25*ratio+1);
+      const tone=depthTone(cz)+side+(layer==='terrain'?relief[i]:0),diameter=clamp(rp/(Math.sqrt(n)*.88),1,2.25*ratio+1);
       const fill=packing[i]? .70+.25*Math.min(1,packing[i]/4):.61;
       const core=layer==='terrain'?(band>=5?LOAM:MATRIX):palette;
       const matrixTone=tone-.68+.53*(fine-.5)+.28*(sampleOffsets[4*offset+3]-.5);
@@ -326,22 +381,6 @@ export function renderer(canvas){
     const projected=new Map();
     function screen(n){let v=projected.get(n);if(!v){v=project(n.x,n.y,n.z);projected.set(n,v);}return v;}
     const patches=net.patches??[],segments=net.segments??[];
-    for(let i=0;i<patches.length;i++){
-      const f=patches[i];if(!(f.mass>0))continue;
-      const a=screen(f.a),b=screen(f.b),c=screen(f.c);
-      const r=Math.max(Math.abs(b.x-a.x),Math.abs(b.y-a.y),Math.abs(b.z-a.z),Math.abs(c.x-a.x),Math.abs(c.y-a.y),Math.abs(c.z-a.z))+(f.foldDepth??.5)*scale;
-      if(!visible(a.x,a.y,a.z,r))continue;
-      const pal=family(w,{lineageId:f.family}),id=p.count+segments.length+i+1;
-      if(f.edgeMids&&f.center){
-        const ring=[a,screen(f.edgeMids[0]),b,screen(f.edgeMids[2]),c,screen(f.edgeMids[1])],mid=screen(f.center);
-        for(let j=0;j<6;j++){
-          const u=ring[j],v=ring[(j+1)%6],x=v.x-u.x,y=v.y-u.y,z=v.z-u.z;
-          const nx=y*(mid.z-u.z)-z*(mid.y-u.y),ny=z*(mid.x-u.x)-x*(mid.z-u.z),nz=x*(mid.y-u.y)-y*(mid.x-u.x);
-          const light=Math.sign(nz)*(-.46*nx-.50*ny+.60*nz)/(Math.hypot(nx,ny,nz)||1);
-          triangle(u,v,mid,hue(pal,depthTone(mid.z)+.75*light),id);
-        }
-      }else triangle(a,b,c,hue(pal,depthTone(a.z)),id);
-    }
     for(let i=0;i<segments.length;i++){
       const e=segments[i];if(!(e.mass>0&&e.radius>0))continue;
       const pal=family(w,{lineageId:e.family}),id=p.count+i+1;
@@ -349,6 +388,32 @@ export function renderer(canvas){
       if(e.mid){line(e.a,e.mid,width,pal,id);line(e.mid,e.b,width,pal,id);}
       else line(e.a,e.b,width,pal,id);
     }
+    const surfaces=[];
+    for(let i=0;i<patches.length;i++){
+      const f=patches[i];if(!(f.mass>0))continue;
+      const a=screen(f.a),b=screen(f.b),c=screen(f.c);
+      const r=Math.max(Math.abs(b.x-a.x),Math.abs(b.y-a.y),Math.abs(b.z-a.z),Math.abs(c.x-a.x),Math.abs(c.y-a.y),Math.abs(c.z-a.z))+(f.foldDepth??.5)*scale;
+      if(!visible(a.x,a.y,a.z,r))continue;
+      const pal=family(w,{lineageId:f.family}),id=p.count+segments.length+i+1;
+      const thickness=f.thickness??f.mass/Math.max(.015,f.surfaceArea??f.restArea);
+      const append=(u,v,t)=>{
+        const x=v.x-u.x,y=v.y-u.y,z=v.z-u.z;
+        const nx=y*(t.z-u.z)-z*(t.y-u.y),ny=z*(t.x-u.x)-x*(t.z-u.z),nz=x*(t.y-u.y)-y*(t.x-u.x);
+        const length=Math.hypot(nx,ny,nz)||1,depth=(u.z+v.z+t.z)/3;
+        const light=Math.sign(nz)*(-.46*nx-.50*ny+.60*nz)/length;
+        const ink=hue(pal,depthTone(depth)-.65+1.35*light);
+        // Light crosses more pigmented material at grazing incidence. A worn
+        // wall transmits its actual background; it adds no invented holes.
+        const opacity=-Math.expm1(-24*thickness/Math.max(.12,Math.abs(nz)/length));
+        surfaces.push({u,v,t,depth,ink,id,opacity});
+      };
+      if(f.edgeMids&&f.center){
+        const ring=[a,screen(f.edgeMids[0]),b,screen(f.edgeMids[2]),c,screen(f.edgeMids[1])],mid=screen(f.center);
+        for(let j=0;j<6;j++)append(ring[j],ring[(j+1)%6],mid);
+      }else append(a,b,c);
+    }
+    surfaces.sort((a,b)=>a.depth-b.depth);
+    for(const f of surfaces)triangle(f.u,f.v,f.t,f.ink,f.id,f.opacity);
   }
   function prepareGrips(w){
     gripByCell=new Map();grainGrips=[];
@@ -514,9 +579,9 @@ export function renderer(canvas){
         const i=grip.grip.id,c=[p.x[i],p.y[i],p.z[i]],q=project(...c,temp);
         contactPad(grip,c,p.radius[i],null,hue(fieldPalette(w,layer,p.site[i])??MATRIX,depthTone(q.z)-.8),i+1);
       }
-      tissue(w);
       for(let i=0;i<w.animals.length;i++)organism(w,w.animals[i],i,bodyGeometry,true);
       for(let i=0;i<w.remains.length;i++)organism(w,w.remains[i],w.animals.length+i,relicGeometry,false);
+      tissue(w);
     }
     out.putImageData(image,0,0);ctx.imageSmoothingEnabled=false;
     ctx.drawImage(raster,0,0,canvas.width,canvas.height);

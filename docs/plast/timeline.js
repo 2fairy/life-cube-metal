@@ -33,6 +33,7 @@ export function mountTimeline(host) {
     <div class="tl-data" hidden>
       <div class="tl-head"><strong class="tl-time"></strong><button type="button" class="tl-now">К настоящему</button></div>
       <dl class="tl-values">${series.map(([key, label]) => `<div class="tl-${key}"><dt>${label}</dt><dd></dd></div>`).join('')}</dl>
+      <p class="tl-turnover tl-note" hidden></p>
       <div class="tl-scroll"><div class="tl-track"><svg role="slider" tabindex="0" aria-label="Момент замера" aria-valuemin="1" class="tl-plot"></svg></div></div>
       <p class="tl-note">Время модели, мин:сек. Точки — замеры, пунктир — редкие замеры. Категории пересекаются.</p>
     </div></section>`;
@@ -69,6 +70,18 @@ export function mountTimeline(host) {
     selectedTime = sample.time;
     const x = t => 10 + (t - start) * pixels;
     timeLabel.textContent = 'Замер ' + clock(sample.time);
+    const previous = rows[index - 1];
+    const turnover = get('.tl-turnover');
+    turnover.hidden = !Number.isFinite(sample.startSurvivors);
+    if (!turnover.hidden) {
+      const initial = 'Из стартовой группы живы ' + formatCount.format(sample.startSurvivors) + ' из ' + formatCount.format(rows[0].total) + '.';
+      const hasInterval = previous && Number.isFinite(previous.births) && Number.isFinite(sample.births)
+        && Number.isFinite(previous.deaths) && Number.isFinite(sample.deaths);
+      turnover.textContent = hasInterval
+        ? 'За ' + clock(sample.time - previous.time) + ' родилось ' + formatCount.format(sample.births - previous.births)
+          + ', погибло ' + formatCount.format(sample.deaths - previous.deaths) + '. ' + initial
+        : initial;
+    }
     now.disabled = live;
     svg.setAttribute('aria-valuemax', rows.length);
     svg.setAttribute('aria-valuenow', index + 1);
@@ -139,7 +152,9 @@ export function mountTimeline(host) {
     const history = w?.history || [];
     const latest = history[history.length - 1];
     if (w === world && history === rows && history.length === count && latest === last) return;
-    if (w !== world || (last && latest && latest.time < last.time)) live = true;
+    // The high-speed worker sends clones of the same world. Keep a past
+    // census selected across these snapshots until the observer returns.
+    if (!world || !w || w.seed !== world.seed || (last && latest && latest.time < last.time)) live = true;
     world = w;
     rows = history;
     last = latest;

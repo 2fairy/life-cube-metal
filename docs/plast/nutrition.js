@@ -37,8 +37,8 @@ function assimilate(w, b, kind, amount, site, sourceId = null) {
   meal.sourceId = sourceId; meal.time = w.time;
 }
 
-export function absorbAtRoot(w, b, capacity, k=b.root) {
-  const stock=k===b.root?b.rootStock:null;
+export function absorbAtRoot(w, b, capacity, k=b.root, ambientAvailable=true) {
+  const stock=b.rootStock;
   const delivered = stock ? Math.min(capacity, stock.amount) : 0;
   if (delivered > 0) {
     traceTransfer(w, `stock:${b.id}`, `energy:${b.id}`, delivered, stock.amount,
@@ -50,7 +50,7 @@ export function absorbAtRoot(w, b, capacity, k=b.root) {
       recipientId: b.id, deliveredAt: stock.time, time: w.time, amount: delivered};
     if (!stock.amount) b.rootStock = null;
   }
-  const ambient = Math.min(w.food[k], capacity - delivered);
+  const ambient = ambientAvailable ? Math.min(w.food[k], capacity - delivered) : 0;
   traceTransfer(w, `food:${k}`, `energy:${b.id}`, ambient, w.food[k],
     'root_uptake', k, null, b.id);
   w.food[k] -= ambient;
