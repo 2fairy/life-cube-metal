@@ -1,10 +1,95 @@
 // A continuous first sediment bed. Geodesic addresses unfold onto an
 // equal-area sinusoidal sheet. The two sides of the map cut become distinct
 // physical margins, so nutrients cannot move across that cut.
-import {points,neighbors,size} from './surface.js?v=geodesic2';
+import {points,neighbors,size,faces,cell} from './surface.js?v=geodesic2';
 
 const ball=4*Math.PI/3,tau=2*Math.PI;
 const span=(p,i,j)=>Math.hypot(p.x[i]-p.x[j],p.y[i]-p.y[j],p.z[i]-p.z[j]);
+
+function aggregateProfile(shape,scale,random){
+  const phase=random()*tau,az=random()*tau,tilt=(random()-.5)*.8;
+  const ca=Math.cos(az),sa=Math.sin(az),ct=Math.cos(tilt),st=Math.sin(tilt);
+  const a=1.17+.28*random(),b=.91+.24*random(),c=.60+.22*random();
+  const radius=scale*(.95+.13*random());
+  const lumps=Array.from({length:6},()=>{
+    const h=2*random()-1,theta=tau*random(),q=Math.sqrt(1-h*h);
+    return [q*Math.sin(theta),h,q*Math.cos(theta),random()-.43];
+  });
+  return (x,y,z)=>{
+    const u=ca*x+sa*z,v=(ca*z-sa*x)*st+y*ct,n=(ca*z-sa*x)*ct-y*st;
+    let texture=0;
+    for(const [lx,ly,lz,h] of lumps)texture+=h*Math.exp(5*(x*lx+y*ly+z*lz-1));
+    if(shape==='ball')return radius*(1+.045*texture+.015*Math.sin(5*u+phase)*Math.cos(3*v-phase));
+    // A compact deposit has broad lateral extent, a blunt supporting side
+    // and several seed-dependent deposition lobes. This axis sets its initial
+    // geometry only; no preferred gravity enters the particle simulation.
+    const ellipsoid=radius*(1+.31*texture+.045*Math.sin(5*v+phase))/
+      Math.hypot(u/a,v/b,n/c);
+    return n<0?Math.min(ellipsoid,-c*radius*(.68+.065*u)/n):ellipsoid;
+  };
+}
+
+function aggregateFrames(p){
+  const {bedX:X,bedY:Y,bedZ:Z}=p;
+  X.fill(0);Y.fill(0);Z.fill(0);
+  for(let f=0;f<faces.length;f+=3){
+    const i=faces[f],j=faces[f+1],k=faces[f+2];
+    const ax=p.x[j]-p.x[i],ay=p.y[j]-p.y[i],az=p.z[j]-p.z[i];
+    const bx=p.x[k]-p.x[i],by=p.y[k]-p.y[i],bz=p.z[k]-p.z[i];
+    let x=ay*bz-az*by,y=az*bx-ax*bz,z=ax*by-ay*bx;
+    if(x*p.x[i]+y*p.y[i]+z*p.z[i]<0){x=-x;y=-y;z=-z;}
+    X[i]+=x;X[j]+=x;X[k]+=x;Y[i]+=y;Y[j]+=y;Y[k]+=y;Z[i]+=z;Z[j]+=z;Z[k]+=z;
+  }
+  for(const k of p.starterSites){
+    const l=Math.hypot(X[k],Y[k],Z[k])||1,x=X[k]/l,y=Y[k]/l,z=Z[k]/l;
+    X[k]=p.ux[k]=x;Y[k]=p.uy[k]=y;Z[k]=p.uz[k]=z;
+    const [u,,v]=points[k],t=x*v-z*u;
+    let ex=v-t*x,ey=-t*y,ez=-u-t*z;
+    if(Math.hypot(ex,ey,ez)<.001){ex=1-x*x;ey=-x*y;ez=-x*z;}
+    const h=Math.hypot(ex,ey,ez)||1;ex/=h;ey/=h;ez/=h;
+    p.ex[k]=ex;p.ey[k]=ey;p.ez[k]=ez;
+    p.nx[k]=y*ez-z*ey;p.ny[k]=z*ex-x*ez;p.nz[k]=x*ey-y*ex;
+  }
+}
+
+function packInterior(p,scale,random){
+  // A solid granular interior occupies the volume behind exposed addresses.
+  // Close-packed mineral grains carry real mass and water, and use the same
+  // collision, erosion and rupture paths as the grains at the surface.
+  const r=scale*(.071+.013*random()),pitch=Math.SQRT2*r,shift=[random(),random(),random()];
+  let extent=0;
+  for(const k of p.starterSites)extent=Math.max(extent,Math.abs(p.x[k]),Math.abs(p.y[k]),Math.abs(p.z[k]));
+  const bound=Math.ceil(extent/pitch)+1,key=(i,j,k)=>i+64+(j+64)*128+(k+64)*16384;
+  const nodes=new Map(),placed=[],queue=[];
+  for(let k=-bound;k<=bound;k++)for(let j=-bound;j<=bound;j++)for(let i=-bound;i<=bound;i++){
+    if((i+j+k)&1)continue;
+    const x=(i+shift[0])*pitch,y=(j+shift[1])*pitch,z=(k+shift[2])*pitch;
+    const d=Math.hypot(x,y,z),site=cell(Math.atan2(x,z),Math.asin(y/d));
+    const surface=Math.hypot(p.x[site],p.y[site],p.z[site]);
+    const incidence=Math.max(.35,(x*p.ux[site]+y*p.uy[site]+z*p.uz[site])/d);
+    if((surface-d)*incidence<r-.10)continue;
+    const n=p.used++;
+    p.x[n]=x;p.y[n]=y;p.z[n]=z;p.radius[n]=r*1.0004;
+    p.mass[n]=ball*p.radius[n]**3;p.fineMass[n]=p.mass[n]*(.04+.10*random());
+    p.site[n]=p.origin[n]=site;p.kind[n]=3;
+    nodes.set(key(i,j,k),n);placed[n]=[i,j,k];
+    let parent=-1,best=Infinity;
+    for(const q of [site,...neighbors[site]]){
+      const length=span(p,n,q);
+      if(length<best&&length<=p.radius[q]+p.radius[n]){best=length;parent=q;}
+    }
+    if(parent>=0){p.bond[n]=parent;p.rest[n]=best;p.bound[n]=1;queue.push(n);}
+  }
+  for(let t=0;t<queue.length;t++){
+    const n=queue[t],[i,j,k]=placed[n];
+    for(let z=-1;z<=1;z++)for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++){
+      if(x*x+y*y+z*z!==2)continue;
+      const q=nodes.get(key(i+x,j+y,k+z));
+      if(q===undefined||p.bound[q])continue;
+      p.bound[q]=1;p.bond[q]=n;p.rest[q]=span(p,q,n);queue.push(q);
+    }
+  }
+}
 
 export function depositStarterBed(w,p,random){
   const c=p.conditions,phase=random()*tau,az=random()*tau,scale=16.5+2.7*c.density;
@@ -21,14 +106,26 @@ export function depositStarterBed(w,p,random){
   function relief(x,y){
     return fold*Math.sin(.066*x+phase)*Math.cos(.05*y+az)+tilt*y+.0008*x*x;
   }
-  p.nuclei=patches.map((f,i)=>({x:f.u,y:f.v,z:relief(f.u,f.v),phase:phase+i*2.39996323}));
+  const profile=p.starterShape==='heap'||p.starterShape==='ball'?aggregateProfile(p.starterShape,scale,random):null;
+  p.nuclei=patches.map((f,i)=>{
+    const phaseAtSource=phase+i*2.39996323;
+    if(!profile)return {x:f.u,y:f.v,z:relief(f.u,f.v),phase:phaseAtSource};
+    const lat=f.v/(1.1*scale),lon=f.u/(.9*scale*Math.cos(lat))-az;
+    const x=Math.cos(lat)*Math.sin(lon),y=Math.sin(lat),z=Math.cos(lat)*Math.cos(lon),r=profile(x,y,z);
+    return {x:x*r,y:y*r,z:z*r,phase:phaseAtSource};
+  });
   for(let k=0;k<size;k++){
     const [a,b,d]=points[k],lat=Math.asin(b),cos=Math.cos(lat);
     const lon=Math.atan2(a*Math.cos(az)+d*Math.sin(az),d*Math.cos(az)-a*Math.sin(az));
     const u=.9*scale*(lon+warp*Math.sin(2*lat+phase))*cos;
     const v=1.1*scale*(lat+.12*cos*Math.sin(lon+phase));
     const s= Math.sin(.09*u+phase)*Math.cos(.08*v-az);
-    p.x[k]=u;p.y[k]=v;p.z[k]=relief(u,v)+.10*(random()-.5);
+    if(profile){
+      const r=profile(a,b,d)+.12*(random()-.5);
+      p.x[k]=a*r;p.y[k]=b*r;p.z[k]=d*r;
+    }else{
+      p.x[k]=u;p.y[k]=v;p.z[k]=relief(u,v)+.10*(random()-.5);
+    }
     let rich=0;
     for(let i=0;i<patches.length;i++){
       const f=patches[i],level=f.strength*Math.exp(-((u-f.u)**2+(v-f.v)**2)/(2*f.width**2));
@@ -75,6 +172,7 @@ export function depositStarterBed(w,p,random){
     p.fineMass[i]=p.mass[i]*(.18+.59*(.5+.5*s)+.17*random());
   }
 
+  if(profile)aggregateFrames(p);
   // The first loose sand lies close to the same bed and can subsequently
   // be captured by a root. There is no second distant cloud of material.
   for(let i=size;i<p.used;i++){
@@ -87,9 +185,11 @@ export function depositStarterBed(w,p,random){
     p.radius[i]=r;p.mass[i]=ball*r**3;p.fineMass[i]=p.mass[i]*(.55+.41*random());
     p.site[i]=p.origin[i]=k;p.kind[i]=1;
   }
+  if(profile)packInterior(p,scale,random);
 }
 
 export function starterFrames(p){
+  if(p.starterShape==='heap'||p.starterShape==='ball'){aggregateFrames(p);return;}
   for(const k of p.starterSites){
     // Use the exposed face of the bed. The radial vector of a sheet points
     // along the support, which would place a founded root inside its neighbour.

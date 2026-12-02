@@ -1,5 +1,5 @@
 import {cellRadius} from './body.js';
-import {depositStarterBed,starterFrames} from './starter-deposit.js';
+import {depositStarterBed,starterFrames} from './starter-deposit.js?v=pixel-world';
 import {points, neighbors, size, cell} from './surface.js?v=geodesic2';
 
 const R = 151 / (2 * Math.PI), LAT = 150 / Math.PI;
@@ -64,6 +64,7 @@ export function initializeParticles(w, conditions) {
   for (const key of ['x','y','z','radius','vx','vy','vz','rest','wetX','wetY','wetZ']) p[key] = new Float32Array(count);
   for (const key of ['mass','water','fineMass','film']) p[key] = new Float64Array(count);
   if(w.smallStart){
+    p.starterShape=w.shape??'bed';
     depositStarterBed(w,p,random);
     p.deposition=makePermeabilityField(p,random()*tau);
     surfaceFrames(p);solveGrainContacts(p,0);seedPoreWater(w,p);
@@ -692,7 +693,7 @@ function seat(p,i,j){
   let dx=p.x[i]-p.x[j],dy=p.y[i]-p.y[j],dz=p.z[i]-p.z[j];
   const d=Math.hypot(dx,dy,dz);
   if(d<1e-6){dx=points[p.site[j]][0];dy=points[p.site[j]][1];dz=points[p.site[j]][2];}
-  const rest=.92*(p.radius[i]+p.radius[j]), scale=rest/(d<1e-6?1:d);
+  const rest=(p.kind[i]===3?1:.92)*(p.radius[i]+p.radius[j]), scale=rest/(d<1e-6?1:d);
   p.x[i]=p.x[j]+dx*scale;p.y[i]=p.y[j]+dy*scale;p.z[i]=p.z[j]+dz*scale;p.rest[i]=rest;
 }
 

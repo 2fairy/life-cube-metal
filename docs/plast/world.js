@@ -1,5 +1,5 @@
 import {advanceLivingNetwork} from './living-network.js';
-import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact} from './particle-world.js';
+import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact} from './particle-world.js?v=pixel-world';
 import {points,neighbors,size,cell,area,dot} from './surface.js?v=geodesic2';
 import {bodyParts,cellRadius,attachCell,solveContacts} from './body.js';
 import {resolveVolumeContacts} from './volume-contacts.js';
@@ -319,7 +319,8 @@ function placeStarterPackets(w,population){
   }
 }
 
-export function createWorld({population,seed,conditions,smallStart=false}={}){
+export function createWorld({population,seed,conditions,smallStart=false,shape='bed'}={}){
+  if(smallStart&&!['bed','heap','ball'].includes(shape))throw RangeError('shape');
   if(population===undefined)population=smallStart?16:5000;
   if(smallStart&&seed===undefined)seed=(Math.random()*2**32)>>>0;
   const stream={seed,rng:seed>>>0};
@@ -339,7 +340,7 @@ export function createWorld({population,seed,conditions,smallStart=false}={}){
   }
   const w={...stream,founderSlots:new Set(),plantSlots:new Set(),visitHeat:new Float32Array(HEX_COUNT),visitCount:new Uint32Array(HEX_COUNT),visitsTotal:0,
     delivered:0,cultivatedUptake:0,history:[],censusInterval:30,nextCensus:0,temperature:new Float32Array(size),cloud:new Float32Array(size),sun:new Float32Array(size),canopy:new Uint16Array(size),nextSun:0,recycled:0,grazed:0,photosynthesis:0,remains:[],groups:[],groupSerial:0,mergers:0,shared:0,pushes:0,nextGrouping:0,light:1,sea:SEA,lastTide:0,wasteWater:0,deaths:0,sediment:1500,detritus:new Float64Array(size),decayRow:0,height,food,grain,animals:[],serial:0,time:0,transport:0,births:0,bites:0,revision:0,phase};
-  if(smallStart)w.smallStart=true;
+  if(smallStart){w.smallStart=true;w.shape=shape;}
   initializeGenealogy(w);
   w.waterBudget=basin(w,SEA).volume;w.freeWater=w.waterBudget;
   initializeHydrology(w);

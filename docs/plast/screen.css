@@ -95,10 +95,7 @@ dd {margin:0;font-weight:650}
 #symbolKey i {width:13px;height:13px;border-radius:50%;display:inline-block}
 #symbolKey .mineral {background:#cb893c} #symbolKey .water {background:#329bd2}
 #symbolKey .family {background:linear-gradient(100deg,#a1aa43 33%,#ec786a 33% 66%,#b979c5 66%)}
-.initial {margin-bottom:14px}.initial summary {padding:8px 0}
-#initialForm label {display:flex;align-items:center;justify-content:space-between;margin-block:5px}
-#initialForm input {width:100px;padding:5px 6px;background:#0d110e;border:1px solid var(--rule);border-radius:4px;color:inherit;font:inherit}
-#initialForm button,#cellFocus,#nextCell,#builder {border:1px solid var(--rule);font-size:12px}
+#cellFocus,#nextCell,#builder {border:1px solid var(--rule);font-size:12px}
 #builder,#cellFocus,#nextCell {margin:4px 4px 0 0}
 #overview {font-size:19px;border-left:1px solid var(--rule);border-radius:0}
 .tl-total {--trace:#dbe4e6}.tl-plants {--trace:#afbd63}.tl-multi {--trace:#ea9361}
@@ -106,4 +103,29 @@ dd {margin:0;font-weight:650}
 #overview svg {width:18px;height:18px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 #grainEvents button {display:block;width:100%;text-align:left;border-bottom:1px solid var(--rule);border-radius:0;font-size:12px}
 
-#initialForm select {width:auto;max-width:65%;margin:0}
+#initialSettings {display:block;width:100%;margin-bottom:14px;text-align:left;border-bottom:1px solid var(--rule)}
+#worldSetup {color:inherit;background:var(--paper);border:1px solid var(--rule);border-radius:14px;padding:0;width:min(410px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflow:auto}
+#worldSetup::backdrop {background:#060907bd}
+#initialForm {padding:22px}
+#setupTitle {font-size:21px;line-height:1.2;letter-spacing:-.02em;margin:0 0 20px}
+.shapeOptions {border:0;padding:0;margin:0 0 18px;display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.shapeOptions legend,.setupGrid label,.extraConditions summary {font-size:13px;font-weight:500;color:#c7cfc2}
+.shapeOptions legend {padding:0;margin-bottom:7px}
+.shapeOptions label {position:relative;text-align:center;padding:9px 2px;color:var(--muted);font-size:14px;cursor:pointer;background:#202621;border:1px solid transparent;border-radius:6px}
+.shapeOptions input {position:absolute;width:1px;height:1px;opacity:0}
+.shapeOptions label:has(:checked) {background:#344139;color:#f2f6e8;border-color:#839b73}
+.shapeOptions label:has(:focus-visible) {outline:2px solid #efb16c;outline-offset:1px}
+.setupGrid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.setupGrid label {display:grid;gap:5px}
+.setupGrid input,.setupGrid select {width:100%;min-width:0;height:40px;padding:0 8px;color:#e5e9dd;font:inherit;background:#0e120f;border:1px solid var(--rule);border-radius:6px}
+.seedInput {display:flex;gap:3px}
+.seedInput input {appearance:textfield;-moz-appearance:textfield}
+.seedInput input::-webkit-inner-spin-button {appearance:none}
+.seedInput button {font-size:21px;line-height:1;padding:0 5px}
+.extraConditions {margin-top:16px;border-top:1px solid var(--rule)}
+.extraConditions summary {padding:12px 0}
+.extraConditions[open] {margin-bottom:15px}
+.setupActions {display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
+.setupActions button[type=submit] {background:#b4c680;color:#182416;font-weight:600;padding-inline:16px}
+.setupActions button[type=submit]:hover {background:#c2d394}
+@media (max-width:420px) {#initialForm {padding:16px}.setupGrid {gap:10px}.seedInput button {padding:0 3px}}

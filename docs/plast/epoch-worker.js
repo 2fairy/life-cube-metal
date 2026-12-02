@@ -1,4 +1,4 @@
-import {step} from './world.js?v=geodesic2';
+import {step} from './world.js?v=pixel-world';
 
 let world, seen, running=false, horizon, lastProgress;
 function finish(reason,event=null){
@@ -26,6 +26,18 @@ function advance(){
   setTimeout(advance,0);
 }
 self.onmessage=({data})=>{
+  // The interactive clock and the event scanner use separate worker instances.
+  // Keep the authoritative world here across clock batches; clone only the
+  // completed snapshots the observer can actually display.
+  if(data.kind==='clock'){
+    if(data.world)world=data.world;
+    const began=performance.now();let ticks=0;
+    do{
+      step(world,.125);ticks++;
+    }while(ticks<data.ticks && performance.now()-began<(data.budget??120));
+    self.postMessage({kind:'clock',ticks,world});
+    return;
+  }
   if(data.pause){if(running)finish('pause');return;}
   world=data.world;running=true;seen=world.events.at(-1)?.id??0;
   horizon=world.time+100*world.orbit.year;lastProgress=performance.now();advance();
