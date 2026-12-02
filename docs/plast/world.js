@@ -1,4 +1,4 @@
-import {advanceLivingNetwork} from './living-network.js?v=cycles-1';
+import {advanceLivingNetwork} from './living-network.js?v=cycles-3';
 import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact,rootExchangeSite} from './particle-world.js?v=cycles-1';
 import {points,neighbors,size,cell,area,dot} from './surface.js?v=geodesic2';
 import {bodyParts,cellRadius,attachCell,solveContacts} from './body.js';

@@ -776,6 +776,105 @@ function contactOnPatch(f,solids){
   return false;
 }
 
+// The free boundary is a hydrated, tension-bearing cord. At a junction the
+// two line tensions pull along their tangents. The in-plane component rounds
+// the rim while leaving the computed transverse buckling strain intact.
+function relaxRim(faces,edges,points,solids,wet){
+  const border=new Map(),braces=new Map(),fixed=new Set(),moves=[];
+  function link(a,b){
+    if(!border.has(a))border.set(a,[]);border.get(a).push(b);
+  }
+  for(const e of edges){
+    for(const n of [e.a,e.mid,e.b]){
+      if(!n)continue;
+      if(e.petiole||n.anchor||n.fused)fixed.add(n);
+      if(e.vascular){
+        if(!braces.has(n))braces.set(n,[]);
+        const other=n===e.a?e.b:e.a;
+        braces.get(n).push({axis:unit(vector(n,other)),r:e.radius});
+      }
+    }
+    if(e.adjacent===1&&e.mid){
+      link(e.a,e.mid);link(e.mid,e.a);link(e.mid,e.b);link(e.b,e.mid);
+    }
+  }
+  for(const [n,rim] of border){
+    const q=points.get(n);if(!q||fixed.has(n)||rim.length!==2)continue;
+    const a=vector(n,rim[0]),b=vector(n,rim[1]);
+    const la=Math.hypot(a.x,a.y,a.z),lb=Math.hypot(b.x,b.y,b.z);if(Math.min(la,lb)<.001)continue;
+    const t=blend(a,1/la,b,1/lb),normal=unit({x:q.nx,y:q.ny,z:q.nz});
+    const lateral=blend(t,1,normal,-.28*dot(t,normal)),span=2*Math.min(la,lb);
+    // A rib resists axial compression much more than transverse bending.
+    // Normalize its axial rigidity (EA) and cantilever bending rigidity
+    // (3EI/L²) by the cross section of the incident living wall strip.
+    const direction=unit(lateral),section=Math.max(.0001,q.thickness/q.count*span);
+    let stiffness=1;
+    for(const {axis,r} of braces.get(n)??[]){
+      const axial=dot(direction,axis)**2,bending=.75*r*r/(span*span);
+      stiffness+=Math.PI*r*r*(axial+(1-axial)*bending)/section;
+    }
+    const gain=.15*span*(.18+.82*wet)/stiffness;
+    if(Math.hypot(lateral.x,lateral.y,lateral.z)*gain>.00001)moves.push({q,n,from:{x:n.x,y:n.y,z:n.z},lateral,gain,fraction:1});
+  }
+  if(!moves.length)return;
+  // A passive rest-length correction must not leave the free cord with more
+  // bending energy. This also covers corners next to immovable anchors.
+  function bendingEnergy(){
+    let energy=0;
+    for(const [n,pair] of border)if(pair.length===2){
+      const u=vector(pair[0],n),v=vector(n,pair[1]);
+      const a=Math.hypot(u.x,u.y,u.z),b=Math.hypot(v.x,v.y,v.z);
+      if(Math.min(a,b)<.00001)continue;
+      const turn=Math.acos(Math.max(-1,Math.min(1,dot(u,v)/(a*b))));
+      energy+=2*turn*turn/(a+b);
+    }
+    return energy;
+  }
+  const initialEnergy=bendingEnergy();
+  const byPoint=new Map(moves.map(m=>[m.n,m])),panels=[],struts=[];
+  for(const f of faces){
+    if(!f.edgeMids||!f.center)continue;
+    const ring=triangleFan(f);
+    for(let i=0;i<6;i++){
+      const a=ring[i],b=ring[(i+1)%6],c=f.center;if(!byPoint.has(a)&&!byPoint.has(b))continue;
+      panels.push({a,b,c,face:f,normal:cross(vector(a,b),vector(a,c))});
+    }
+  }
+  for(const e of edges)if(byPoint.has(e.a)||byPoint.has(e.b)||byPoint.has(e.mid))struts.push(e);
+  function place(m,fraction){
+    const {n,from,lateral,gain}=m,step=gain*fraction;
+    n.x=from.x+step*lateral.x;n.y=from.y+step*lateral.y;n.z=from.z+step*lateral.z;
+  }
+  for(let pass=0;pass<6;pass++){
+    for(const m of moves)place(m,m.fraction);
+    const blocked=new Set();
+    function stop(n){const m=byPoint.get(n);if(m)blocked.add(m);}
+    for(const item of panels){
+      const {a,b,c,face,normal}=item,now=cross(vector(a,b),vector(a,c));
+      // Keep at least one quarter of each material element's previous signed
+      // projected area. This guards compression as well as local inversion.
+      if(dot(normal,now)<.25*dot(normal,normal)||intersectsSolid(solids,a,b,c,face.thickness*.5)){
+        stop(a);stop(b);
+      }
+    }
+    for(const e of struts){
+      const span=distance(e.a,e.mid)+distance(e.mid,e.b),r=Math.sqrt(e.mass/(Math.PI*Math.max(.01,span)));
+      if(intersectsSolid(solids,e.a,e.mid,null,r)||intersectsSolid(solids,e.mid,e.b,null,r)){
+        stop(e.a);stop(e.mid);stop(e.b);
+      }
+    }
+    if(!blocked.size)break;
+    // The accepted buckling configuration is a known feasible fallback.
+    if(pass===5){for(const m of moves){m.fraction=0;place(m,0);}break;}
+    for(const m of blocked)m.fraction*=.5;
+  }
+  if(bendingEnergy()>initialEnergy){
+    for(const m of moves)place(m,0);
+    return;
+  }
+  for(const m of moves)if(m.fraction>0)m.q.rimMoved=true;
+}
+
 function buckleLamina(faces,edges,veins,solids,wet){
   if(!faces.length)return;
   const byId=new Map(edges.map(e=>[e.id,e])),pinned=new Set(),points=new Map();
@@ -784,9 +883,9 @@ function buckleLamina(faces,edges,veins,solids,wet){
     const m=middle(e.a,e.b);e.mid??={};Object.assign(e.mid,m);
     if(e.vascular)pinned.add(e.mid);
   }
-  function load(n,normal,slope){
-    let q=points.get(n);if(!q){q={n,base:{x:n.x,y:n.y,z:n.z},nx:0,ny:0,nz:0,slope:0,count:0};points.set(n,q);}
-    q.nx+=normal.x;q.ny+=normal.y;q.nz+=normal.z;q.slope+=slope;q.count++;
+  function load(n,normal,slope,thickness){
+    let q=points.get(n);if(!q){q={n,base:{x:n.x,y:n.y,z:n.z},nx:0,ny:0,nz:0,slope:0,thickness:0,count:0};points.set(n,q);}
+    q.nx+=normal.x;q.ny+=normal.y;q.nz+=normal.z;q.slope+=slope;q.thickness+=thickness;q.count++;
   }
   for(const f of faces){
     const ribs=f.ribs.map(id=>byId.get(id));if(ribs.some(e=>!e))continue;
@@ -798,7 +897,7 @@ function buckleLamina(faces,edges,veins,solids,wet){
     const retained=Math.min(1,f.mass/(.032*rest));
     const stretch=1+Math.max(0,rest/f.restArea-1)*retained*(.18+.82*wet);
     const slope=Math.sqrt(stretch**2-1);
-    for(const n of [...triangleFan(f),f.center])load(n,normal,slope);
+    for(const n of [...triangleFan(f),f.center])load(n,normal,slope,f.thickness);
   }
   function place(q,fraction){
     const {n,base}=q;n.x=base.x+q.dx*fraction;n.y=base.y+q.dy*fraction;n.z=base.z+q.dz*fraction;q.fraction=fraction;
@@ -838,9 +937,10 @@ function buckleLamina(faces,edges,veins,solids,wet){
     if(!blocked.size)break;
     for(const n of blocked){const q=points.get(n);place(q,pass===0?.35*q.fraction:0);}
   }
+  relaxRim(faces,edges,points,solids,wet);
   for(const q of points.values()){
     const n=q.n;
-    if(n.id!==undefined&&q.fraction)n.elastic=vector(q.base,n);
+    if(n.id!==undefined&&(q.fraction||q.rimMoved))n.elastic=vector(q.base,n);
     n.foldDepth=distance(q.base,n);
   }
   for(const e of edges){

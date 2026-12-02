@@ -1,4 +1,4 @@
-import {step} from './world.js?v=cycles-1';
+import {step} from './world.js?v=cycles-3';
 
 let world, seen, running=false, horizon, lastProgress;
 function finish(reason,event=null){
