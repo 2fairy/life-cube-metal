@@ -13,7 +13,7 @@ export {describeDiet} from './nutrition.js?v=cycles-1';
 import {traceTransfer} from './material-trace.js';
 export {watchMaterialSite,materialTraceAt,materialTraceLimits} from './material-trace.js';
 import {recognize,regroup} from './societies.js';
-import {initializeHydrology,advanceHydrology} from './hydrology.js';
+import {initializeHydrology,advanceHydrology} from './hydrology.js?v=alluvium-1';
 import {founderEcotype,inheritEcotype,adaptationFitness,canSettle,canMoveTo,plantForm} from './ecology.js';
 import {addressAt,addressCenter,hexAddress,hexPoints,hexNeighbors,HEX_COUNT,nearbyCenters} from './atlas-grid.js';
 import {founderPigment,inheritedPigmentShift} from './pigment.js';

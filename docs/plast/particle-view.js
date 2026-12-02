@@ -3,7 +3,7 @@ import {paintMembrane} from './membrane-view.js';
 import {wallPattern} from './tissue-grains.js?v=fronts-1';
 // Orthographic point rasterizer. The same depth/owner buffer used for display
 // resolves a click, including grains seen through an opening in the front wall.
-import {drawWater} from './water-view.js?v=sediment-2';
+import {drawWater} from './water-view.js?v=alluvium-1';
 import {bodyParts} from './body.js';
 import {pigmentRGB} from './pigment.js';
 import {cell,points} from './surface.js?v=geodesic2';

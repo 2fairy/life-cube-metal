@@ -262,10 +262,15 @@ function waterView(w){
   }
   return packet;
 }
-export function strongestSurfaceStream(w){
+export function strongestSurfaceStream(w,withSand=false){
   const packet=waterView(w),a=packet.streams;if(!a.length)return null;
-  let best=0;
-  for(let i=0;i<a.length;i+=streamHeader(packet)+3*streamSize(packet,i))if(a[i+3]>a[best+3])best=i;
+  let best=-1,maximum=0;
+  for(let i=0;i<a.length;i+=streamHeader(packet)+3*streamSize(packet,i)){
+    const source=a[i],target=a[i+1];
+    const value=withSand?(w.riverTo[source]===target?w.bedload?.[source]??0:0):a[i+3];
+    if(value>maximum){maximum=value;best=i;}
+  }
+  if(best<0)return null;
   const path=[],start=best+streamHeader(packet),count=streamSize(packet,best);
   for(let i=start;i<start+3*count;i+=3)path.push([a[i],a[i+1],a[i+2]]);
   return {i:a[best],j:a[best+1],radius:a[best+2],volume:a[best+3],path};

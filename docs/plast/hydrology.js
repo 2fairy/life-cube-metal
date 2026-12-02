@@ -66,12 +66,32 @@ function convection(w, dt) {
   w.hydrologyStats.tectonicTransport += transported;
 }
 
+// Allocate from the exposed fine fraction present before this runoff step.
+// Water carries a bounded load to its receiving, physically touching grain.
+function entrainFines(p, source, volume, head, area) {
+  if (!p?.fineMass || !(head > 0 && volume > 0 && area > 0)) return 0;
+  const stock = p.fineMass[source], mass = p.mass[source];
+  if (!(stock > 0 && mass > 0)) return 0;
+  const fine = Math.min(1, stock / mass);
+  const cohesion = p.conditions?.cohesion ?? .5;
+  const wet = Math.min(1, p.water[source] / (.25 * mass));
+  const shear = volume / area * head;
+  const yieldHead = (.003 + .018 * cohesion) * (1 - .5 * wet);
+  const loose = Math.max(0, shear - yieldHead) / (shear + yieldHead);
+  return Math.min(stock, mass * .06, volume * .30 * fine * loose);
+}
+
 function runoff(w, dt) {
   const water = w.surfaceWater, change = new Float64Array(size);
   const terrain = new Float64Array(size), moved = new Float64Array(size);
   const nutrients = w.food ? new Float64Array(size) : null;
   let rain = 0, runoff = 0, erosion = 0, ocean = 0;
   w.riverTo.fill(-1);
+  // Most flows are clear. A nonzero entry records this interval's dry sand
+  // delivered to riverTo[k]. Apply all transfers after choosing every route.
+  const p=w.particles, fines=p?.fineMass?new Float64Array(size):null;
+  if(fines)(w.bedload??=new Float64Array(size)).fill(0);
+  let carried=0;
   for (let k = 0; k < size; k++) {
     if (w.height[k] < w.sea) {
       ocean += water[k];
@@ -112,8 +132,12 @@ function runoff(w, dt) {
     w.riverTo[k] = target;
     runoff += volume;
     // Flow cuts its present bed and deposits the same substrate downhill.
-    const soil = Math.min(area[k] * Math.max(0, w.height[k] - .05),
-      volume * Math.min(1, slope) * .0012);
+    const loose=fines?entrainFines(p,k,volume,slope,area[k]):volume*Math.min(1,slope)*.0012;
+    const soil=Math.min(area[k]*Math.max(0,w.height[k]-.05),loose);
+    if(fines&&soil>0){
+      fines[k]-=soil;fines[target]+=soil;
+      w.bedload[k]=soil;carried+=soil;
+    }
     terrain[k] -= soil / area[k];
     terrain[target] += soil / area[target];
     erosion += soil;
@@ -121,6 +145,10 @@ function runoff(w, dt) {
   let changed = false;
   for (let k = 0; k < size; k++) {
     water[k] += change[k];
+    if(fines?.[k]){
+      p.mass[k]+=fines[k];p.fineMass[k]+=fines[k];
+      p.radius[k]=Math.cbrt(p.mass[k]/(4*Math.PI/3));
+    }
     if(nutrients)w.food[k]+=nutrients[k];
     if (water[k] < 0 && water[k] > -1e-12) water[k] = 0;
     w.riverFlux[k] = .7 * w.riverFlux[k] + .3 * moved[k];
@@ -140,6 +168,8 @@ function runoff(w, dt) {
   w.hydrologyStats.rain += rain;
   w.hydrologyStats.runoff += runoff;
   w.hydrologyStats.erosion += erosion;
+  w.hydrologyStats.bedload=(w.hydrologyStats.bedload??0)+carried;
+  if(carried)p.revision++;
   return changed;
 }
 
