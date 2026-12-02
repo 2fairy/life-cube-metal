@@ -55,14 +55,14 @@ export function openingView(p){
 // Find a sight line across a selected connected plate. The score uses actual
 // face areas, open mineral sight lines, and the current viewing direction.
 // Root and leaf stay in the same frame so a fold can be read from its stalk.
-export function tissueView(w,faces,centre,view){
+export function tissueView(w,faces,centre,view,layerCentres=null){
   const normal=[0,0,0],samples=[];
   for(const p of faces){
     const ab=[p.b.x-p.a.x,p.b.y-p.a.y,p.b.z-p.a.z],ac=[p.c.x-p.a.x,p.c.y-p.a.y,p.c.z-p.a.z];
     const v=[ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0]];
     const sign=dot(normal,v)<0?-1:1;
     for(let i=0;i<3;i++)normal[i]+=v[i]*sign;
-    samples.push({v: norm(v),area:.5*Math.hypot(...v),pos:['x','y','z'].map(k=>(p.a[k]+p.b[k]+p.c[k])/3)});
+    samples.push({sheet:p.sheet??0,v: norm(v),area:.5*Math.hypot(...v),pos:['x','y','z'].map(k=>(p.a[k]+p.b[k]+p.c[k])/3)});
   }
   const current=axes(view.lon,view.lat)[2],n=norm(normal);
   if(!samples.length||!Math.hypot(...n))return view;
@@ -72,11 +72,33 @@ export function tissueView(w,faces,centre,view){
   const dirs=[current];
   for(const sign of [-1,1])for(const tilt of [-.65,.3,.85])
     dirs.push(norm(n.map((v,i)=>sign*v+tilt*side[i]+.18*axis[i])));
+  let layerAxis,layerGeometry;
+  if(layerCentres){
+    layerAxis=norm(layerCentres[1].map((v,i)=>v-layerCentres[0][i]));
+    const tangent=norm([n[1]*layerAxis[2]-n[2]*layerAxis[1],n[2]*layerAxis[0]-n[0]*layerAxis[2],n[0]*layerAxis[1]-n[1]*layerAxis[0]]);
+    const vertical=norm([tangent[1]*layerAxis[2]-tangent[2]*layerAxis[1],tangent[2]*layerAxis[0]-tangent[0]*layerAxis[2],tangent[0]*layerAxis[1]-tangent[1]*layerAxis[0]]);
+    if(Math.hypot(...tangent)>.5)for(let i=0;i<12;i++){
+      const t=i*Math.PI/6;
+      dirs.push(norm(tangent.map((v,k)=>v*Math.cos(t)+vertical[k]*Math.sin(t))));
+    }
+    const groups=new Map();
+    for(const f of faces){
+      const id=f.sheet??0,vertices=groups.get(id)??[];groups.set(id,vertices);
+      for(const v of [f.a,f.b,f.c,...(f.edgeMids??[]),f.center])if(v)vertices.push([v.x,v.y,v.z]);
+    }
+    layerGeometry=[...groups.values()];
+  }
   const p=w.particles;
-  const probes=samples.filter((_,i)=>i%Math.max(1,Math.ceil(samples.length/10))===0);
+  const probes=[];
+  const batches=layerCentres?[...new Set(samples.map(s=>s.sheet))].map(id=>samples.filter(s=>s.sheet===id)):[samples];
+  for(const batch of batches){
+    const stride=Math.max(1,Math.ceil(batch.length/(layerCentres?6:10)));
+    for(let i=0;i<batch.length;i+=stride)probes.push(batch[i]);
+  }
   let score=-Infinity,winner=current;
   for(const dir of dirs){
     let visible=0,total=0;
+    const bySheet=layerCentres?new Map():null;
     for(const s of probes){
       total+=s.area;
       let blocked=false;
@@ -85,9 +107,26 @@ export function tissueView(w,faces,centre,view){
         const x=p.x[i]-s.pos[0],y=p.y[i]-s.pos[1],z=p.z[i]-s.pos[2],d=x*dir[0]+y*dir[1]+z*dir[2];
         if(d>0&&x*x+y*y+z*z-d*d<p.radius[i]**2)blocked=true;
       }
-      if(!blocked)visible+=s.area*Math.abs(dot(s.v,dir));
+      const exposure=blocked?0:s.area*Math.abs(dot(s.v,dir));
+      visible+=exposure;
+      if(bySheet){
+        const row=bySheet.get(s.sheet)??[0,0];
+        row[0]+=exposure;row[1]+=s.area;bySheet.set(s.sheet,row);
+      }
     }
-    const value=visible/(total||1)+.09*(1-Math.abs(dot(dir,axis)))+.045*dot(current,dir);
+    let exposure=visible/(total||1);
+    if(layerCentres){
+      // Project both real walls onto the screen axis that separates their
+      // centroids. A broad visible interval presents the individual layers.
+      const parallel=dot(layerAxis,dir),across=Math.sqrt(Math.max(0,1-parallel*parallel));
+      const axis=norm(layerAxis.map((v,i)=>v-parallel*dir[i]));
+      const ends=layerGeometry.map(points=>points.map(q=>dot(q,axis)).sort((a,b)=>a-b));
+      const high=ends[0][Math.floor(.80*(ends[0].length-1))],low=ends[1][Math.floor(.20*(ends[1].length-1))];
+      const gap=Math.max(-1,Math.min(1,(low-high)/Math.max(.2,Math.sqrt(total*.5))));
+      const weaker=bySheet.size>1?Math.min(...[...bySheet.values()].map(row=>row[0]/row[1])):0;
+      exposure=.20*exposure+.72*weaker+.15*across+.55*gap;
+    }
+    const value=exposure+.09*(1-Math.abs(dot(dir,axis)))+.045*dot(current,dir);
     if(value>score){score=value;winner=dir;}
   }
   return angles(winner);

@@ -9,13 +9,13 @@ import {renderer,viewScale} from './particle-view.js';
 import {bodyParts} from './body.js';
 import {attachWaterView,strongestSurfaceStream} from './water-view.js';
 import {axes} from './orbit-camera.js';
-import {openingView,tissueView,contactField,bodyView} from './observer-view.js';
+import {openingView,tissueView,contactField,bodyView} from './observer-view.js?v=fronts-1';
 const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),touches=new Map();
 const timeline=mountTimeline($('timeline'),showEvent);
 let render;try{render=renderer(canvas);}catch(error){$('hint').hidden=false;$('hint').textContent=error.message;throw error;}
 let w,zoom=1,targetZoom=1,pivot=[0,0,0],selectedCell=0,lon=0,lat=0,scale=1,width=1,height=1,paused=false,speed=1;
 let selection=null,press=null,dragged=false;
-let lastCensus=-Infinity,initialFood=0;
+let lastCensus=-Infinity,initialFood=0,awaitingJunction=false;
 let followed=null,lineRoot=null,epochWorker=null,shownEvents=null,shownPerson=null;
 const parameters=new URLSearchParams(location.search);
 const controls={density:'Плотность',foci:'Очаги',proximity:'Близость очагов',cohesion:'Сцепление',moisture:'Влага',nutrition:'Питание'};
@@ -74,7 +74,7 @@ function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
 function startEpoch(){
   if(epochWorker)return;
   paused=false;acc=0;playLabel();
-  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=gel-1',import.meta.url),{type:'module'});
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=fronts-1',import.meta.url),{type:'module'});
   $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
   worker.onmessage=({data})=>{
     if(worker!==epochWorker)return;
@@ -87,6 +87,7 @@ function startEpoch(){
       followed=selection?.id && (followId||lineRoot)?selection:null;
     }
     shownEvents=null;shownPerson=null;lastCensus=-Infinity;previousFrame=null;playLabel();
+    if(stopAtJunction()){$('hint').hidden=true;return;}
     if(data.reason==='pause'&&!speed&&!setup.open&&resumeEpochAfterSetup){
       resumeEpochAfterSetup=false;startEpoch();return;
     }
@@ -102,7 +103,7 @@ function startEpoch(){
     stopEpoch();paused=true;playLabel();$('hint').hidden=false;
     $('hint').textContent='Расчёт остановлен. Последнее состояние на карте: '+when(w.time)+'. '+e.message;
   };
-  worker.postMessage({world:w,needWater:displaysWater()});
+  worker.postMessage({world:w,needWater:displaysWater(),awaitingJunction});
 }
 function showEvent(event,auto=false){
   if(!event)return;
@@ -170,7 +171,7 @@ $('layer').onchange=mapKey;mapKey();
 
 let last=0,acc=0,pointer=null;
 function reset(options){
-  timeline.update(null);
+  timeline.update(null);awaitingJunction=false;
   stopEpoch(); speed=Number($('speed').value)||1;if($('speed').value==='epochs')$('speed').value='1';
   lineRoot=shownEvents=shownPerson=followed=selection=null;
   measuring=false;$('hint').hidden=true;lastCensus=-Infinity;
@@ -240,8 +241,9 @@ function draw(now,interactive){
     if(next){selectedCell=0;selection=followed=next;}
     else{selection={text:'Ветвь №'+lineRoot+' угасла. Живых потомков не осталось.'};followed=null;lineRoot=null;}
   }
-  const gel=selectedGel();
+  const gel=selectedGel(),junction=selectedJunction();
   if(selection?.site){
+    if(junction)selection.site.point=junctionPoint(junction);
     if(gel){
       const site=selection.site,d=points[gel.site];
       site.point=[gel.x,gel.y,gel.z];site.grain=gel.grain;
@@ -279,10 +281,20 @@ function draw(now,interactive){
       (zoom>=2?'\nЯчейка '+addressLabel(addressAt(x/RADIUS,y/LAT)):'');
   }
   const patch=selection?.site?.patch?w.livingNetwork?.patches?.find(p=>p.id===selection.site.patch):null;
-  const builders=gel?gelBuilders(gel):patch?.builders??[];
+  const builders=junction?.builders??(gel?gelBuilders(gel):patch?.builders??[]);
   $('builder').hidden=!builders.length;
-  if(builders.length)$('builder').disabled=!builders.some(b=>w.animals.some(a=>a.id===b.bodyId&&b.cell<a.cells));
-  if(selection?.site?.gel){
+  $('builder').textContent=junction?'К строителю ребра':'К клетке-строителю';
+  if(builders.length)$('builder').disabled=!builders.some(b=>w.animals.some(a=>a.id===b.bodyId&&(b.cell??0)<a.cells));
+  if(selection?.site?.junction!=null){
+    const j=junction??selection.site.lastKnown;
+    if(junction)selection.site.lastKnown={ownerA:j.ownerA,ownerB:j.ownerB,mass:j.mass};
+    const lost=w.livingNetwork?.junctionBreakHistory?.findLast(e=>e.id===selection.site.junction)??w.livingNetwork?.lastJunctionBreak;
+    const causes={strain:'растяжение',lost_wall:'утрата стенки',dry:'высыхание',owner_lost:'гибель строителя'};
+    const returned=lost?.id===selection.site.junction?' ('+(causes[lost.reason]??'утрата опоры')+') · в перегной '+measureStock(lost.returned):'';
+    $('inspect').textContent=(j?'Колонии №'+j.ownerA+' и №'+j.ownerB:'Стык колоний')+
+      (junction?' · шов №'+j.id+'\nМасса '+measureStock(j.mass)+' · растяжение '+number2(100*(j.strain??0))+'%'+
+      ' · натяжение '+measureStock(j.tension??0):' · шов распался'+returned);
+  }else if(selection?.site?.gel){
     $('inspect').textContent=gel?'Слизь · шарик №'+gel.id+' · семейство №'+gel.family+
       '\nСухая масса '+measureStock(gel.mass)+' · вода '+measureStock(gel.water)+
       ' · клетка '+(gel.cell+1)+' особи №'+gel.ownerId+'\n'+gelGroupText(gel):
@@ -301,13 +313,18 @@ function draw(now,interactive){
   }else if(selection?.site && Number.isInteger(selection.site.grain)){
     $('inspect').textContent=(selection.grainRecord?grainEventText(selection.grainRecord)+'\n':'')+grainText(selection.site.grain)+'\n'+$('inspect').textContent;
   }
+  if(selection?.site?.layers){
+    const site=selection.site,plates=site.layers.map(id=>w.livingNetwork.patches.filter(f=>f.ownerId===site.layeredOwner&&(f.sheet??0)===id));
+    $('inspect').textContent='Пластины организма №'+site.layeredOwner+' · участков ткани '+plates.map(fs=>fs.length).join(' и ')+
+      '\nМасса пластин '+plates.map(fs=>measureStock(fs.reduce((m,f)=>m+f.mass,0))).join(' и ');
+  }
   if(selection?.eventRecord){
     const e=selection.eventRecord;
     $('inspect').textContent='Запись '+when(e.time)+' · '+e.title+'\n'+e.chain.join(' → ')+'\nНа карте — текущее место события.';
   }
   $('material').hidden=!selection?.site;
   if(selection?.site){
-    const payments=builders.length?(gel?'В веществе шарика осталось ':'Ткань при образовании получила ')+number2(builders.reduce((m,b)=>m+b.amount,0))+
+    const payments=builders.length&&junction?'Материал шва поступил из соприкасавшихся рёбер: '+builders.map(b=>'№'+b.edgeId+' — '+measureStock(b.amount)).join(', ')+'.\n':builders.length?(gel?'В веществе шарика осталось ':'Ткань при образовании получила ')+number2(builders.reduce((m,b)=>m+b.amount,0))+
       ' ед. Вклад клеток — '+builders.slice(0,5).map(b=>'№'+b.bodyId+' ('+(b.cell==null?'ячейка неизвестна':b.cell+1)+') — '+b.amount.toLocaleString('ru-RU',{maximumSignificantDigits:2})).join(', ')+
       (builders.length>5?' и ещё '+(builders.length-5):'')+'.\n':'';
     $('material').querySelector('p').textContent=payments+(selection.traceText??'');
@@ -335,7 +352,13 @@ function draw(now,interactive){
   $('socialEvent').hidden=!$('socialEvent').textContent;
   const necks=w.colonyGel?.necks??[];
   $('gelCount').textContent=format(necks.length);$('findGel').disabled=!necks.length;
+  const junctions=w.livingNetwork?.wallJunctions??[];
+  $('junctionLabel').textContent=awaitingJunction?'Отменить ожидание стыка':junctions.length?'Стык двух колоний':'Дождаться стыка колоний';
+  $('findJunction').setAttribute('aria-pressed',String(awaitingJunction));
+  $('junctionCount').textContent=junctions.length?format(junctions.length):'';
   const patches=w.livingNetwork?.patches??[];
+  $('findLayers').hidden=!patches.some(f=>f.sheet)&&!selection?.site?.layers;
+  if(!$('findLayers').hidden)$('findLayers').disabled=!bestLayers(connectedPlates());
   $('tissueCount').textContent=format(patches.length);$('findTissue').disabled=!patches.length;
   $('groupCount').textContent=w.groups.length;
   $('findGroup').disabled=!w.groups.length;
@@ -361,6 +384,36 @@ function facePoint(point){
   const [x,y,z]=point;
   return {lon:Math.atan2(x,z),lat:Math.atan2(y,Math.hypot(x,z))};
 }
+function junctionPoint(j){return [(j.a.x+j.b.x)/2,(j.a.y+j.b.y)/2,(j.a.z+j.b.z)/2];}
+function selectedJunction(){
+  const id=selection?.site?.junction;
+  return id==null?null:w.livingNetwork?.wallJunctions?.find(j=>j.id===id);
+}
+function focusJunction(j){
+  const point=junctionPoint(j),d=points[j.site];
+  const site={junction:j.id,point,x:RADIUS*Math.atan2(d[0],d[2]),y:LAT*Math.asin(d[1])};
+  const nearbyFaces=w.livingNetwork.patches.filter(f=>f.ribs?.includes(j.edgeA)||f.ribs?.includes(j.edgeB));
+  const orbit=tissueView(w,nearbyFaces,point,facePoint(point));
+  selection={site};lineRoot=null;focusSite(site,maxZoom,orbit);closePanel();canvas.focus();
+}
+function stopAtJunction(){
+  if(!awaitingJunction)return false;
+  const j=w.livingNetwork?.wallJunctions?.[0];
+  if(!j)return false;
+  awaitingJunction=false;paused=true;acc=0;playLabel();focusJunction(j);return true;
+}
+$('findJunction').onclick=()=>{
+  const junctions=w.livingNetwork?.wallJunctions??[];
+  if(awaitingJunction||!junctions.length){
+    awaitingJunction=!awaitingJunction;lastCensus=-Infinity;previousFrame=null;
+    if(awaitingJunction&&epochWorker)epochWorker.postMessage({watchJunction:true});
+    else if(epochWorker)epochWorker.postMessage({watchJunction:false});
+    return;
+  }
+  const ranked=junctions.slice().sort((a,b)=>b.mass-a.mass);
+  const prior=ranked.findIndex(j=>j.id===selection?.site?.junction);
+  focusJunction(ranked[(prior+1)%ranked.length]);
+};
 function selectedGel(){
   const id=selection?.site?.gel;
   return id?w.colonyGel?.beads.find(b=>b.id===id):null;
@@ -419,7 +472,7 @@ $('findContact').onclick=()=>{
   groundView=field;lineRoot=followed=null;selection=w.animals.find(b=>b.id===field.id);selectedCell=field.cell;
   travelTo(field.point,maxZoom);closePanel();canvas.focus();
 };
-$('findTissue').onclick=()=>{
+function connectedPlates(){
   const faces=w.livingNetwork?.patches??[],joint=new Map(),unseen=new Set(faces);
   for(const p of faces)for(const edge of p.ribs){
     if(!joint.has(edge))joint.set(edge,[]);
@@ -436,11 +489,41 @@ $('findTissue').onclick=()=>{
         g.x+=node.x*area/3;g.y+=node.y*area/3;g.z+=node.z*area/3;
       }
       for(const edge of p.ribs)for(const neighbour of joint.get(edge)){
-        if(neighbour.ownerId===seed.ownerId&&unseen.delete(neighbour))stack.push(neighbour);
+        if(neighbour.ownerId===seed.ownerId&&(neighbour.sheet??0)===(seed.sheet??0)&&unseen.delete(neighbour))stack.push(neighbour);
       }
     }
     groups.push(g);
   }
+  return groups;
+}
+function bestLayers(groups){
+  const owners=new Map();
+  for(const plate of groups){
+    if(plate.faces.length<2)continue;
+    const f=plate.faces[0],sheet=f.sheet??0;
+    const sheets=owners.get(f.ownerId)??new Map();owners.set(f.ownerId,sheets);
+    if(!sheets.has(sheet)||sheets.get(sheet).area<plate.area)sheets.set(sheet,plate);
+  }
+  let best=null;
+  for(const [owner,sheets] of owners){
+    if(sheets.size<2)continue;
+    const pair=[...sheets.values()].sort((a,b)=>b.area-a.area).slice(0,2);
+    if(!best||pair[1].area>best.pair[1].area)best={owner,pair};
+  }
+  return best;
+}
+$('findLayers').onclick=()=>{
+  const set=bestLayers(connectedPlates());if(!set)return;
+  const [a,b]=set.pair,centres=[a,b].map(g=>[g.x/g.area,g.y/g.area,g.z/g.area]);
+  const point=centres[0].map((x,i)=>(x+centres[1][i])*.5);
+  const face=b.faces[0],d=points[face.site],layers=[a,b].map(g=>g.faces[0].sheet??0);
+  const site={point,x:RADIUS*Math.atan2(d[0],d[2]),y:LAT*Math.asin(d[1]),patch:face.id,
+    layeredOwner:set.owner,layers};
+  const orbit=tissueView(w,[...a.faces,...b.faces],point,facePoint(point),centres);
+  selection={site};lineRoot=null;focusSite(site,maxZoom,orbit);closePanel();canvas.focus();
+};
+$('findTissue').onclick=()=>{
+  const groups=connectedPlates();
   const segments=new Map(w.livingNetwork?.segments.map(e=>[e.id,e])??[]);
   const atNode=new Map();
   for(const e of segments.values()){
@@ -623,9 +706,9 @@ function inspect(s){
 $('builder').onclick=()=>{
   const patch=w.livingNetwork?.patches.find(p=>p.id===selection?.site?.patch);
   const bead=selectedGel();
-  const rows=(bead?gelBuilders(bead):patch?.builders??[]).slice().sort((a,b)=>b.amount-a.amount);
+  const rows=(selectedJunction()?.builders??(bead?gelBuilders(bead):patch?.builders??[])).slice().sort((a,b)=>b.amount-a.amount);
   for(const row of rows){
-    const cell=w.animals.find(b=>b.id===row.bodyId&&row.cell<b.cells);
+    const cell=w.animals.find(b=>b.id===row.bodyId&&(row.cell??0)<b.cells);
     if(cell){lineRoot=null;focusBody(cell,maxZoom,row.cell??0);break;}
   }
 };
@@ -711,7 +794,7 @@ function dispatchClock(){
   if(ticks<Math.max(1,Math.floor(speed*interval/clockStep))||liveClock?.busy)return;
   if(!liveClock){
     let worker;
-    try{worker=new Worker(new URL('./epoch-worker.js?v=gel-1',import.meta.url),{type:'module'});}
+    try{worker=new Worker(new URL('./epoch-worker.js?v=fronts-1',import.meta.url),{type:'module'});}
     catch{clockDisabled=true;return;}
     const session=liveClock={worker,busy:false,source:null,trace:null};
     worker.onmessage=({data})=>{
@@ -721,7 +804,7 @@ function dispatchClock(){
       }
       acc=Math.max(0,acc-data.ticks*clockStep);
       attachWaterView(data.world,data.water);replaceClockWorld(data.world);
-      session.busy=false;session.source=w;session.trace=w.materialTrace;
+      session.busy=false;session.source=w;session.trace=w.materialTrace;stopAtJunction();
     };
     worker.onerror=()=>{if(session===liveClock){closeLiveClock();clockDisabled=true;}};
   }
@@ -731,7 +814,7 @@ function dispatchClock(){
   // A complete liquid boundary costs one fixed preparation per snapshot.
   // At fast clocks amortize it over more exact 1/8-second physics steps.
   const budget=largeWorld?420:needWater&&speed>=8?340:120;
-  const message={kind:'clock',ticks,budget,needWater};
+  const message={kind:'clock',ticks,budget,needWater,awaitingJunction};
   if(initial)message.world=w;
   session.worker.postMessage(message);
 }
@@ -753,7 +836,7 @@ function advanceLiveClock(wall){
   const began=performance.now();
   while(acc>=clockStep){
     step(w,clockStep);acc-=clockStep;
-    if(performance.now()-began>=7)break;
+    if(stopAtJunction()||performance.now()-began>=7)break;
   }
 }
 function frame(t){
@@ -819,6 +902,15 @@ export function readCameraObservation(){
   }
   return {camera:{longitude:lon,latitude:lat,zoom,focus},selected};
 }
+// A compact observation of the actual contacting walls, suitable for
+// measuring short-lived events without scanning every mineral each frame.
+export function readJunctionObservation(){
+  const network=w.livingNetwork;
+  return {time:w.time,live:(network?.wallJunctions??[]).map(j=>({id:j.id,ownerA:j.ownerA,ownerB:j.ownerB,
+    edgeA:j.edgeA,edgeB:j.edgeB,mass:j.mass,radius:j.radius,born:j.born,
+    strain:j.strain,tension:j.tension,a:{...j.a},b:{...j.b}})),
+    lastBreak:network?.lastJunctionBreak??null};
+}
 export function readObservation(){
   const p=w.particles;
   const bytes=new DataView(new ArrayBuffer(8));let checksum=2166136261;
@@ -841,8 +933,16 @@ export function readObservation(){
   for(const e of w.colonyGel?.necks??[]){mix(e.a);mix(e.b);mix(e.mass);mix(e.water);}
   for(const v of w.surfaceWater??[])mix(v);
   mix(w.freeWater);
+  for(const j of w.livingNetwork?.wallJunctions??[]){
+    for(const n of [j.a,j.b]){mix(n.x);mix(n.y);mix(n.z);}
+    mix(j.mass);mix(j.tension??0);
+  }
   const picked=selection?.site?.patch?w.livingNetwork?.patches.find(f=>f.id===selection.site.patch):null;
   return {shape:w.smallStart?w.shape:'atlas',smallStart:!!w.smallStart,availableFood:w.food.reduce((n,v)=>n+v,0),contactField:groundView,sheetAtSelection:selection?.site?.selectionFacts??null,
+    layerPixels:selection?.site?.layers?render.wallCoverage(selection.site.layeredOwner,selection.site.layers):null,
+    junction:selectedJunction()??null,junctions:{live:w.livingNetwork?.wallJunctions?.length??0,
+      formed:w.livingNetwork?.junctionsFormed??0,broken:w.livingNetwork?.junctionsBroken??0,
+      returned:w.livingNetwork?.junctionReturned??0,lastBreak:w.livingNetwork?.lastJunctionBreak??null},
     patchBuilders:picked?.builders??[],seed:w.seed,time:w.time,initialPopulation:w.history[0]?.total,founders:w.inoculum?.founders??w.history[0]?.total,
     population:w.animals.length,births:w.births,deaths:w.deaths,checksum:checksum>>>0,
     grains:p.used??p.mass.length,raster:render.stats,contacts:w.contactStats,conditions:{...p.conditions},selectedSite:selection?.site??null,gel:{beads:w.colonyGel?.beads.length??0,necks:w.colonyGel?.necks.length??0,mass:w.colonyGel?.mass??0,paid:w.colonyGel?.invested??0,returned:w.colonyGel?.returned??0},stats:{...p.stats,currentBridges:p.crossBonds?.length??0,filaments:w.livingNetwork?.segments.length??0,

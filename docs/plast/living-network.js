@@ -2,6 +2,7 @@
 // source is the producer's energy pool after root assimilation (nutrition.js).
 import {bodyPosition, bodyFrame, randomUnit, rootExchangeSite} from './particle-world.js';
 import {traceTransfer} from './material-trace.js';
+import {captureJunctionBends,pullWallJunctions,updateWallJunctions} from './wall-junctions.js';
 import {bodyParts,cellRadius} from './body.js';
 
 const RANGE = 2.8, INTERVAL = .65, MAX_SEGMENTS = 6400, OWNER_LIMIT = 48;
@@ -486,8 +487,72 @@ function vacantFacet(owner,edge){
   return null;
 }
 
-function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
-  if(edges.length>=185||net.segments.length+2>MAX_RIBS||net.patches.length>=MAX_PATCHES)return false;
+// Pick a real, thickened fork that is supplying two distal routes. A wet
+// photosynthetic wall can finance its new stalk from the owner's free pool.
+function sproutAxil(w,net,owner,body,edges,tips,solids,env,budget,radius){
+  if(env.light<=.04||env.wet<=.04||budget<.065)return false;
+  const forks=new Map(),claimed=new Set(edges.filter(e=>e.sheet&&e.petiole).map(e=>e.a));
+  for(const e of edges)if(e.conducted&&e.flowNow>0&&e.mass>0){
+    for(const n of [e.a,e.b]){
+      if(claimed.has(n)||n===owner.root)continue;
+      let list=forks.get(n);if(!list)forks.set(n,list=[]);list.push(e);
+    }
+  }
+  let best=null,score=0;
+  for(const [a,arms] of forks){
+    if(arms.length<3)continue;
+    const r=arms.slice().sort((x,y)=>y.flowNow-x.flowNow);
+    // The third-largest flow measures split supply, without counting return
+    // through the incoming conduit as an independent source.
+    const flux=r[2].flowNow,pressure=flux*(r[1].radius+r[2].radius)*env.wet;
+    if(pressure<=score||pressure<.00015)continue;
+    const face=net.patches.find(f=>f.ownerId===body.id&&(f.a===a||f.b===a||f.c===a));
+    if(!face)continue;
+    const grain=frontierGrain(solids,a,1.9),site=grain<0?env.site:w.particles.site[grain];
+    const light=w.sun[site]*(1-.45*(w.cloud?.[site]??0));
+    if(light<=.04)continue;
+    const other=e=>e.a===a?e.b:e.a;
+    const parent=unit(vector(other(r[0]),a)),tip=unit(vector(a,other(r[1])));
+    let normal=unit(cross(vector(face.a,face.b),vector(face.a,face.c)));
+    if(dot(normal,env.outward)<0)normal=blend(normal,-1,env.outward,0);
+    const dir=unit(blend(normal,.7+.6*light,tip,.45));
+    const span=Math.min(1.38,.55+.85*Math.sqrt(flux)+.45*env.wet);
+    const b=offset(a,dir,span);
+    if(intersectsSolid(solids,a,b,null,radius))continue;
+    // The paid petiole leaves its own wall on the illuminated side. Other
+    // walls may occlude the finite span and deny the bud its light window.
+    const exposed=offset(b,env.outward,.55);
+    if(intersectsSolid(solids,b,exposed,null,radius))continue;
+    let blocked=false;
+    for(const f of net.patches){
+      if(f.a===a||f.b===a||f.c===a)continue;
+      if(distance(a,f.a)>5)continue;
+      if(throughFace(a,b,f,radius)||throughFace(b,exposed,f,radius)){blocked=true;break;}
+    }
+    if(!blocked){score=pressure;best={a,b,dir,parent,face,flux};}
+  }
+  if(!best)return false;
+  const {a,b,dir,parent,face,flux}=best;
+  b.id=++net.nodeSerial;const e=addRib(w,net,owner,body,edges,tips,a,b,radius,'rib');
+  e.petiole=true;e.sheet=e.id;e.parentSheet=face.sheet??0;e.birthFlux=flux;
+  e.axis=unit(blend(parent,.65,dir,.70));e.along=dir;
+  return true;
+}
+function throughFace(a,b,f,r){
+  const ring=f.edgeMids&&f.center?triangleFan(f):[f.a,f.b,f.c];
+  const center=f.center??{x:(f.a.x+f.b.x+f.c.x)/3,y:(f.a.y+f.b.y+f.c.y)/3,z:(f.a.z+f.b.z+f.c.z)/3};
+  const len=distance(a,b),steps=Math.max(1,Math.ceil(len/.12));
+  const guard=(r+f.thickness*.5+len/(2*steps))**2;
+  for(let i=0;i<steps;i++){
+    const t=(i+.5)/steps,x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t,z=a.z+(b.z-a.z)*t;
+    for(let j=0;j<ring.length;j++)
+      if(triangleDistanceSquared(x,y,z,ring[j],ring[(j+1)%ring.length],center)<guard)return true;
+  }
+  return false;
+}
+
+function growSheet(w,net,owner,body,allEdges,tips,solids,builders=null){
+  if(allEdges.length>=185||net.segments.length+2>MAX_RIBS||net.patches.length>=MAX_PATCHES)return false;
   const env=tissueFrame(w,body);
   const capacity=builders?builders.reduce((v,r)=>v+r.cell.remaining,0):owner.credit;
   const vigor=Math.min(1,capacity/.22),radius=.038+.055*vigor*(.6+.4*env.wet);
@@ -495,8 +560,8 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
   // high-adhesion producer is budding. Lamina may use only the surplus.
   const reproductive=body.genes?.adhesion>.42 && body.age>6 && body.bud>.24 && body.cells<6;
   let budget=builders?capacity:Math.min(owner.wallCredit,owner.credit-(owner.cambiumBudget??0),body.energy-(reproductive?6.65:.58));
-  if(budget<.022||builders&&!edges.some(e=>e.midrib))return false;
-  if(!edges.length){
+  if(budget<.022||builders&&!allEdges.some(e=>e.midrib))return false;
+  if(!allEdges.length){
     // A shoot emerges on the exposed side of its own mineral. Failed directions
     // cost no biomass. Initial direction depends on the local free face and genes.
     for(let trial=0;trial<5;trial++){
@@ -506,7 +571,7 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
       const b=offset(a,dir,span);
       if(span<.19||intersectsSolid(solids,a,b,null,radius))continue;
       b.id=++net.nodeSerial;
-      const stalk=addRib(w,net,owner,body,edges,tips,a,b,radius,'rib');
+      const stalk=addRib(w,net,owner,body,allEdges,tips,a,b,radius,'rib');
       stalk.petiole=true;return true;
     }
     return false;
@@ -515,24 +580,46 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
   // exposed ribs continue when supplied. Free lateral seams can advance or
   // fuse, leaving real unfilled gaps where supply/clearance is insufficient.
   owner.coordinates??=new Map();
-  const stalk=edges.find(e=>e.petiole);
-  if(!stalk)return false;
-  const axis=unit(blend(env.outward,.90+.33*env.light,env.along,.52+.24*(body.genes?.elongation??.5)));
-  const lateral=unit(cross(axis,env.along)),bladeNormal=unit(cross(axis,lateral));
+  if(!builders&&sproutAxil(w,net,owner,body,allEdges,tips,solids,env,budget,radius))return true;
+  const stalks=allEdges.filter(e=>e.petiole);
+  if(!stalks.length)return false;
+  let stalk=stalks[0];
+  if(stalks.length>1){
+    const sizes=new Map();
+    for(const e of allEdges)sizes.set(e.sheet??0,(sizes.get(e.sheet??0)??0)+1);
+    const demand=stalks.map(s=>(.08+(s.supply??0))/(1+.035*sizes.get(s.sheet??0)));
+    let choice=randomUnit(net)*demand.reduce((x,y)=>x+y,0);
+    for(let i=0;i<stalks.length;i++){choice-=demand[i];if(choice<=0){stalk=stalks[i];break;}}
+  }
+  const sheet=stalk.sheet??0,edges=stalks.length===1&&!sheet?allEdges:allEdges.filter(e=>(e.sheet??0)===sheet);
+  const axis=stalk.axis??unit(blend(env.outward,.90+.33*env.light,env.along,.52+.24*(body.genes?.elongation??.5)));
+  const lateral=unit(cross(axis,stalk.along??env.along)),bladeNormal=unit(cross(axis,lateral));
+  const neighbours=stalks.length>1?net.patches.filter(f=>f.ownerId===body.id&&(f.sheet??0)!==sheet):[];
+  function obstructed(a,b,r){return neighbours.some(f=>distance(a,f.a)<5&&throughFace(a,b,f,r));}
+  function otherWallInside(a,b,c,thickness){
+    if(!neighbours.length)return false;
+    const face={a,b,c,thickness};
+    return neighbours.some(f=>{
+      if(distance(a,f.a)>5)return false;
+      const ring=f.edgeMids&&f.center?triangleFan(f):[f.a,f.b,f.c];
+      return ring.some((n,i)=>throughFace(n,ring[(i+1)%ring.length],face,.5*f.thickness)||
+        (f.center&&throughFace(n,f.center,face,.5*f.thickness)));
+    });
+  }
   let midrib=edges.find(e=>e.midrib);
   if(!midrib){
     const a=stalk.b,span=Math.min(1.3,budget/(Math.PI*radius**2));
-    if(span<.34)return false;
+    if(span<.34||builders)return false;
     const b=offset(a,axis,span);
-    if(intersectsSolid(solids,a,b,null,radius))return false;
-    b.id=++net.nodeSerial;owner.coordinates.set(a.id,{u:0,v:0});owner.coordinates.set(b.id,{u:1,v:0});midrib=addRib(w,net,owner,body,edges,tips,a,b,radius,'rib');midrib.midrib=true;return true;
+    if(intersectsSolid(solids,a,b,null,radius)||obstructed(a,b,radius))return false;
+    b.id=++net.nodeSerial;owner.coordinates.set(a.id,{u:0,v:0});owner.coordinates.set(b.id,{u:1,v:0});midrib=addRib(w,net,owner,body,allEdges,tips,a,b,radius,'rib');midrib.midrib=true;midrib.sheet=sheet;return true;
   }
   // Intrinsic neighbours record which cellular sites are already present.
   // The graph has no silhouette or filled mask. A missing site is built only
   // by a growing physical front and solvent can reopen it after resorption.
   const occupied=new Map();
   for(const e of edges)for(const p of [e.a,e.b]){
-    const uv=owner.coordinates.get(p.id);if(uv)occupied.set(uv.u+','+uv.v,p);
+    if(p===stalk.a)continue;const uv=owner.coordinates.get(p.id);if(uv)occupied.set(uv.u+','+uv.v,p);
   }
   const fronts=edges.filter(e=>!e.petiole && (e.adjacent===1 || e.midrib&&e.adjacent===0));
   if(!fronts.length)return false;
@@ -555,7 +642,7 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
     if(score>best){best=score;chosen=edge;}
   }
   if(!chosen)return false;
-  const plan=builders?cooperationPlan(edges,chosen,builders):null;
+  const plan=builders?cooperationPlan(allEdges,chosen,builders):null;
   if(plan){budget=plan.available;if(budget<.022)return false;}
   const vacancy=vacantFacet(owner,chosen),recorded=occupied.get(vacancy.u+','+vacancy.v);
   const a=chosen.a,b=chosen.b,m=middle(a,b),edgeAxis=unit(vector(a,b));
@@ -596,6 +683,7 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
     let closeTip=null,closest=ribRadius+seamRadius;
     nearby(tips,c,closest,STEP,t=>{
       if(t===a||t===b||t===opposite)return;
+      if(neighbours.length&&owner.coordinates.has(t.id)&&!edges.some(e=>e.a===t||e.b===t))return;
       const gap=distance(t,c);if(gap<closest){closest=gap;closeTip=t;}
     });
     let anchor=-1;
@@ -639,7 +727,7 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
     const relaxedArea=faceArea*(1+expansion),lamina=relaxedArea*thickness;
     const cost=lamina+(otherA?0:ribMass(spanA,ribRadius))+(otherB?0:ribMass(spanB,seamRadius));
     if(cost>budget)continue;
-    if(intersectsSolid(solids,a,c,null,ribRadius)||intersectsSolid(solids,b,c,null,seamRadius)||
+    if(obstructed(a,c,ribRadius)||obstructed(b,c,seamRadius)||otherWallInside(a,b,c,thickness)||intersectsSolid(solids,a,c,null,ribRadius)||intersectsSolid(solids,b,c,null,seamRadius)||
        intersectsSolid(solids,a,b,c,thickness*.5))continue;
     if(closeTip&&!recorded)c.fused=true;
     if(!closeTip){
@@ -650,9 +738,10 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
       }
     }else net.frontFusions=(net.frontFusions??0)+1;
     owner.coordinates.set(c.id,vacancy);
-    const rib=otherA??addRib(w,net,owner,body,edges,tips,a,c,ribRadius,strongA?'rib':'seam',!!closeTip,plan);
-    const seam=otherB??addRib(w,net,owner,body,edges,tips,b,c,seamRadius,strongA?'seam':'rib',!!closeTip,plan);
-    const patch={id:++net.patchSerial,ownerId:body.id,family:owner.family,site,a,b,c,mass:lamina,
+    const rib=otherA??addRib(w,net,owner,body,allEdges,tips,a,c,ribRadius,strongA?'rib':'seam',!!closeTip,plan);
+    const seam=otherB??addRib(w,net,owner,body,allEdges,tips,b,c,seamRadius,strongA?'seam':'rib',!!closeTip,plan);
+    rib.sheet=seam.sheet=sheet;
+    const patch={sheet,id:++net.patchSerial,ownerId:body.id,family:owner.family,site,a,b,c,mass:lamina,
       restArea:faceArea,relaxedArea,polarity:bladeNormal,thickness,ribs:[chosen.id,rib.id,seam.id]};
     investTissue(w,net,owner,body,patch,'lamina:'+patch.id,lamina,plan);
     if(plan){
@@ -673,7 +762,7 @@ function growSheet(w,net,owner,body,edges,tips,solids,builders=null){
 // previous flux lowers the path resistance only by reinforcing actual vessels.
 // Distinct sinks inhibit their immediate neighbours in proportion to hydration.
 function conductMargin(owner,edges,body,wet){
-  const stalk=edges.find(e=>e.petiole);
+  const stalk=edges.find(e=>e.petiole&&!e.sheet);
   if(!stalk){
     owner.marginSinks=[];
     for(const e of edges){e.flowNow=0;e.flux=(e.flux??0)*.64;e.vascular=!!(e.conducted&&e.radius>.087);}
@@ -859,7 +948,8 @@ function relaxRim(faces,edges,points,solids,wet){
     }
     for(const e of struts){
       const span=distance(e.a,e.mid)+distance(e.mid,e.b),r=Math.sqrt(e.mass/(Math.PI*Math.max(.01,span)));
-      if(intersectsSolid(solids,e.a,e.mid,null,r)||intersectsSolid(solids,e.mid,e.b,null,r)){
+      // Relaxing a free rim must respect the same reach as buckling it.
+      if(distance(e.a,e.b)>1.99||intersectsSolid(solids,e.a,e.mid,null,r)||intersectsSolid(solids,e.mid,e.b,null,r)){
         stop(e.a);stop(e.mid);stop(e.b);
       }
     }
@@ -979,9 +1069,9 @@ function ruptureSpan(edge){
 }
 
 // Integrate tensile displacements on the actual graph. Endpoints of different
-// colonies exchange load only when they share the very same welded XYZ node.
+// colonies exchange load through a shared node or a cured two-wall collar.
 // An overstrained edge is removed from this solve before it can pull anything.
-export function relaxLivingRibs(net,solids=null){
+export function relaxLivingRibs(net,solids=null,bends=null){
   const fixed=new Set(),broken=new Set(),forces=new Map();
   for(const owner of net.owners.values())if(owner.present!==false)fixed.add(owner.root.id);
   for(const e of net.segments){
@@ -990,6 +1080,8 @@ export function relaxLivingRibs(net,solids=null){
     const span=distance(e.a,e.b);e.tension=0;
     if(span>ruptureSpan(e))broken.add(e.id);
   }
+  const jointEdges=net.wallJunctions?.length?new Map(net.segments.map(e=>[e.id,e])):null;
+  if(jointEdges)for(const j of net.wallJunctions)j.tension=0;
   function pull(node,dx,dy,dz,radius){
     let f=forces.get(node.id);
     if(!f){f={node,x:0,y:0,z:0,count:0,radius:0};forces.set(node.id,f);}
@@ -1010,6 +1102,7 @@ export function relaxLivingRibs(net,solids=null){
       if(!fixed.has(e.a.id))pull(e.a,dx*scale,dy*scale,dz*scale,e.radius);
       if(!fixed.has(e.b.id))pull(e.b,-dx*scale,-dy*scale,-dz*scale,e.radius);
     }
+    if(jointEdges)pullWallJunctions(net,jointEdges,broken,fixed,pull,bends);
     for(const f of forces.values()){
       const n=f.node,to={x:n.x+f.x/f.count,y:n.y+f.y/f.count,z:n.z+f.z/f.count};
       if(solids && intersectsSolid(solids,n,to,null,f.radius))continue;
@@ -1037,6 +1130,7 @@ export function advanceLivingNetwork(w,dt) {
   net.patches??=[];net.patchSerial??=0;
   // Unload the previous elastic displacement into the reference configuration
   // before moving anchors or laying down new tissue. Integer IDs survive clone.
+  const bends=captureJunctionBends(net),priorSerial=net.serial;
   const builders=sheets?contactBuilders(w,net,elapsed):null;
   if(sheets){
     for(const f of net.patches)if(f.center)f.encroached=contactOnPatch(f,solids);
@@ -1049,7 +1143,7 @@ export function advanceLivingNetwork(w,dt) {
   const founderArea=new Map();
   if(sheets)for(const f of net.patches)if(!f.builders?.length)
     founderArea.set(f.ownerId,(founderArea.get(f.ownerId)??0)+(f.surfaceArea??f.restArea));
-  const active=[],fresh=new Map(),liveGrowers=new Map();
+  const active=[],fresh=new Map(),liveGrowers=new Map(),wallMoisture=new Map();
   for (const body of w.animals) {
     if (body.type!=='plant' || !(body.energy>0)) continue;
     let owner=net.owners.get(body.id);
@@ -1067,6 +1161,7 @@ export function advanceLivingNetwork(w,dt) {
     if(sheets){
       liveGrowers.set(body.id,body);
       const {wet,light}=rootEnvironment(w,body);
+      wallMoisture.set(body.id,wet);
       owner.supply=Math.min(1,4.7*flow/elapsed)*(.18+.82*wet);
       // A single cell has finite membrane area. Maintaining its previous
       // lamina occupies secretion sites. Additional contacting cells bring
@@ -1104,7 +1199,11 @@ export function advanceLivingNetwork(w,dt) {
       }
     }
   }
-  const severed=relaxLivingRibs(net,solids);
+  for(const j of net.wallJunctions??[]){
+    if(!wallMoisture.has(j.ownerA)||!wallMoisture.has(j.ownerB))j.breakReason='owner_lost';
+    else if(!wallMoisture.get(j.ownerA)||!wallMoisture.get(j.ownerB))j.breakReason='dry';
+  }
+  const severed=relaxLivingRibs(net,solids,bends);
   const connected=sheets?maintainRootedWalls(w,net,elapsed,liveGrowers,severed,solids):null;
   const renewals=sheets?kinRenewal(w,net,builders,fresh,severed,solids):null;
   for(const edge of net.segments){
@@ -1234,6 +1333,9 @@ export function advanceLivingNetwork(w,dt) {
       if(visited>=GROWERS)break;
     }
     developVeinsAndLamina(w,net,solids,elapsed);
+    // Newly secreted walls grew directly from a supplied front in this step.
+    for(const e of net.segments)if(e.id>priorSerial)connected.add(e.id);
+    updateWallJunctions(w,net,connected,wallMoisture,(a,b,r)=>!intersectsSolid(solids,a,b,null,r),elapsed);
     return;
   }
   if (!active.length || kept.length>=MAX_SEGMENTS) return;
