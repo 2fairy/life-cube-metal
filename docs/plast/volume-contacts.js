@@ -1,7 +1,8 @@
+import {loadBearingGel} from './gel-support.js';
 // Excluded volumes share the same Cartesian frame as the rasterizer. Logical
 // addresses remain attached to the substrate while a stem bends or a body slides.
 import {bodyParts} from './body.js';
-import {physicalGrip,recordCrawlPose} from './surface-crawl.js';
+import {physicalGrip,recordCrawlPose} from './surface-crawl.js?v=sediment-2';
 import {bodyFrame,bodyPosition} from './particle-world.js';
 
 const pitch=2, bucket=v=>Math.floor(v/pitch);
@@ -236,7 +237,7 @@ function slipCrowdedBodies(cells,constraints,material,cellRadius,settling){
           for(let ix=bucket(x-h);ix<=x1;ix++){
             const list=bins.get(key(ix,iy,iz));if(!list)continue;
             for(const q of list){
-              if(q.body===b||seen.has(q))continue;
+              if(q.attachedOwner===b.animal.id||q.body===b||seen.has(q))continue;
               seen.add(q);
               const dx=x-q.x-q.body.x,dy=y-q.y-q.body.y,dz=z-q.z-q.body.z;
               const rr=c.r+q.r,d2=dx*dx+dy*dy+dz*dz;
@@ -326,6 +327,7 @@ export function resolveVolumeContacts(w,dt,onContact,passes=12,previousMinerals=
     // Rebuild local pairs using the final poses without feeding a second time.
     const refinement=projectVolumes(w,0,null,12,material,displaced);
     stats.refinedMineralContacts=refinement.mineralCorrections;
+    stats.refinedGelContacts=refinement.gelCorrections;
     stats.localSlips=refinement.localSlips;
     stats.refinedBodies=displaced.size;
   }
@@ -378,8 +380,15 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
       }
     }
   }
+  const gel={bins:new Map(),radius:0};
+  for(const b of loadBearingGel(w)){
+    const q={x:b.x,y:b.y,z:b.z,r:b.radius,prev:b,id:b.id,part:0,kind:'gel',ownerId:b.ownerId,site:b.site,ground:true,
+      attachedOwner:b.attached?b.ownerId:null,body:fixed,stamp:0,travel:0,moving:false};
+    add(gel.bins,q.x,q.y,q.z,q);gel.radius=Math.max(gel.radius,q.r);
+  }
+  const collisionGroups=gel.radius?[...material.groups,gel]:material.groups;
   let stamp=material.stamp;
-  const fed=new Set(),stats={cellPairs:0,mineralCorrections:0,sweptStops:0,passes};
+  const fed=new Set(),stats={cellPairs:0,mineralCorrections:0,gelCorrections:0,sweptStops:0,passes};
   const constraints=[],bins=new Map();
   // Generate the local contact neighbourhood once. A skin includes nearby
   // particles that can meet during the projection iterations.
@@ -398,7 +407,7 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
           for(let ix=bucket(sx-reach);ix<=x1;ix++){
             const list=bins.get(key(ix,iy,iz));if(!list)continue;
             for(const q of list){
-              if(q.stamp===stamp||q.body===owner)continue;
+              if(q.attachedOwner===owner.animal.id||q.stamp===stamp||q.body===owner)continue;
               if(subset&&!mineral&&q.body.weight&&q.id>c.id)continue;
               q.stamp=stamp;
               const range=c.r+q.r+skin;
@@ -427,7 +436,7 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
       if(moving)path(c.x,c.y,c.z,c.prev,check);else check(c.x,c.y,c.z);
     }
     c.moving=moving;c.travel=moving?Math.hypot(dx,dy,dz):0;
-    for(const group of material.groups)if(group.radius)candidates(group.bins,group.radius,true);
+    for(const group of collisionGroups)if(group.radius)candidates(group.bins,group.radius,true);
     candidates(bins,cellRadius,false);
     if(!subset){
       if(moving)path(c.x,c.y,c.z,c.prev,(x,y,z)=>add(bins,x,y,z,c));
@@ -463,12 +472,12 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
       if(!h)continue;
       if(!observed&&!pass&&h.depth>.12*c.r)observed={c,q,h,mineral:row.mineral};
       separate(c.body,q.body,h);
-      if(row.mineral){
-        if(!pass&&h.depth>tolerance)stats.mineralCorrections++;
+      if(row.mineral&&!pass&&h.depth>tolerance){
+        if(q.kind==='gel')stats.gelCorrections++;else stats.mineralCorrections++;
       }
     }
   }
-  if(!onContact)stats.localSlips=slipCrowdedBodies(cells,constraints,material,cellRadius,firstPlacement);
+  if(!onContact)stats.localSlips=slipCrowdedBodies(cells,constraints,{...material,groups:collisionGroups},cellRadius,firstPlacement);
   // Choose an actual contacted carrier for substrate feeding. Prefer the
   // nearest surface to any cell of the body, even if it is in another fold.
   for(const {c,q,mineral} of constraints){
@@ -477,7 +486,7 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     if(displaced&&gap<-.02*c.r){
       displaced.add(b.animal);if(!mineral)displaced.add(q.body.animal);
     }
-    if(mineral&&q.ground&&b.animal.type==='plant'&&gap<=.00045&&gap>=-.025*c.r&&
+    if(mineral&&!q.kind&&q.ground&&b.animal.type==='plant'&&gap<=.00045&&gap>=-.025*c.r&&
        Math.abs(gap)<(b.rootGrip?.error??Infinity)){
       const d=Math.hypot(dx,dy,dz);
       if(d)b.rootGrip={id:q.id,part:c.index,nx:dx/d,ny:dy/d,nz:dz/d,error:Math.abs(gap)};
@@ -485,15 +494,18 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     if(gap<=.00045&&gap>=-.025*Math.min(c.r,q.r)){
       const grip=(a,e,target,carrier)=>{
         if(!a.animal.crawl)return;
-        const kind=carrier?'grain':'cell',id=carrier?target.id:target.body.animal.id,part=carrier?0:target.index;
+        const kind=carrier?(target.kind??'grain'):'cell',id=carrier?target.id:target.body.animal.id,part=carrier?0:target.index;
         const previous=a.animal.crawl.last?.end??a.animal.crawl.support;
-        const score=(kind==='cell'?1.5:0)+(previous?.kind===kind&&previous?.id===id&&previous.part===part?1:0)-Math.abs(gap);
+        const score=(kind==='cell'?1.5:kind==='gel'?.6:0)+(previous?.kind===kind&&previous?.id===id&&previous.part===part?1:0)-Math.abs(gap);
         if(score<=(a.gripScore??-Infinity))return;
         a.gripScore=score;
         a.grip=physicalGrip({x:target.x+target.body.x,y:target.y+target.body.y,z:target.z+target.body.z,r:target.r,
-          kind,id,part,site:carrier?w.particles.site[id]:target.body.animal.crawl?.site??target.body.animal.root},
+          kind,id,part,ownerId:target.ownerId,site:carrier?(target.site??w.particles.site[id]):target.body.animal.crawl?.site??target.body.animal.root},
           {x:e.x+a.x,y:e.y+a.y,z:e.z+a.z,r:e.r},e.index);
       };
+      if(q.kind==='gel'&&Math.abs(gap)<(b.gelPad?.error??Infinity)){
+        b.gelPad={id:q.id,foot:c.index,site:q.site,error:Math.abs(gap),owner:q.ownerId};
+      }
       grip(b,c,q,mineral);if(!mineral)grip(q.body,q,c,false);
     }
     if(!mineral){
@@ -508,7 +520,7 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
       }
       continue;
     }
-    if(gap>=-.025*c.r&&gap<=q.wet+.004&&Math.abs(gap)<b.nearestGap){
+    if(!q.kind&&gap>=-.025*c.r&&gap<=q.wet+.004&&Math.abs(gap)<b.nearestGap){
       b.nearestGap=Math.abs(gap);b.support=q.id;
     }
   }
@@ -516,11 +528,11 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     const a=b.animal,o=a.contactOffset;
     if(subset&&!b.weight)continue;
     if(displaced&&(Math.abs(a.energy-b.initialEnergy)>.05||b.x*b.x+b.y*b.y+b.z*b.z>.25*skin*skin))displaced.add(a);
-    a.supportGrain=b.support;
+    a.supportGrain=b.support;a.gelPad=b.gelPad??null;
     if((w.particles.starterSites||w.particles.supported)&&a.type==='plant')a.rootGrip=b.rootGrip??null;
     if(a.crawl){
       a.crawl.support=b.grip??null;
-      if(b.grip)a.crawl.adhesion=b.grip;
+      if(b.grip)a.crawl.adhesion=b.grip;else if(a.crawl.adhesion?.kind==='gel')a.crawl.adhesion=null;
     }
     o.x+=b.x;o.y+=b.y;o.z+=b.z;
     if(a.crawl)recordCrawlPose(w,a);
@@ -534,7 +546,7 @@ function projectVolumes(w,dt,onContact,passes,material,subset,displaced){
     const {c,q,h,mineral}=observed,dx=c.x+c.body.x-q.x-q.body.x,
       dy=c.y+c.body.y-q.y-q.body.y,dz=c.z+c.body.z-q.z-q.body.z;
     stats.example={organism:c.body.animal.id,cell:c.index,
-      otherOrganism:mineral?null:q.body.animal.id,otherGrain:mineral?q.id:null,
+      otherOrganism:mineral?null:q.body.animal.id,otherGrain:mineral&&!q.kind?q.id:null,otherGel:q.kind==='gel'?q.id:null,
       initialPenetration:h.depth,remainingPenetration:Math.max(0,c.r+q.r-Math.hypot(dx,dy,dz))};
   }
   material.stamp=stamp;

@@ -1,9 +1,9 @@
-import {soilContactGrains,soilGrainField,soilCoreRadius,soilNeckRadius} from './soil-grains.js';
+import {soilContactGrains,soilGrainField,soilCoreRadius,soilNeckRadius,soilCollar} from './soil-grains.js?v=sediment-2';
 import {paintMembrane} from './membrane-view.js';
 import {wallPattern} from './tissue-grains.js?v=fronts-1';
 // Orthographic point rasterizer. The same depth/owner buffer used for display
 // resolves a click, including grains seen through an opening in the front wall.
-import {drawWater} from './water-view.js';
+import {drawWater} from './water-view.js?v=sediment-2';
 import {bodyParts} from './body.js';
 import {pigmentRGB} from './pigment.js';
 import {cell,points} from './surface.js?v=geodesic2';
@@ -204,7 +204,7 @@ export function renderer(canvas){
       ids[at]=id;depth[at]=z;
     }
   }
-  let lastPacking=null,packing,soilNecks,siteMass,foodBands,visibleSites,foodRevision=0;
+  let lastPacking=null,packing,soilNecks,soilInks,siteMass,foodBands,visibleSites,foodRevision=0;
   // A coarse, fixed-direction relief light reads the solid bed. Rasterize
   // sphere depths in light space once per mineral revision; no screen-space
   // outline, opacity, extra geometry or change to the picking buffer is needed.
@@ -278,6 +278,25 @@ export function renderer(canvas){
     const g=p.menisci;
     if(g)for(let k=0;k<g.count;k++)touch(g.a[k],g.b[k]);
     else for(let i=0;i<(p.used??p.count);i++)if(p.bond[i]>=0)touch(i,p.bond[i]);
+
+    const litArea=new Float32Array(p.count),lightSum=new Float32Array(p.count);
+    soilNecks.collars=soilNecks.a.map((i,e)=>{
+      const j=soilNecks.b[e],dx=p.x[j]-p.x[i],dy=p.y[j]-p.y[i],dz=p.z[j]-p.z[i],d=Math.hypot(dx,dy,dz);
+      const collar=soilCollar(d,coreRadius(i),coreRadius(j),soilNecks.volumes[e]);
+      if(!collar)return null;
+      const area=collar.radius**2;
+      litArea[i]+=area;litArea[j]+=area;lightSum[i]+=area*relief[j];lightSum[j]+=area*relief[i];
+      const mid=(collar.from+collar.to)*.5/d;
+      return {...collar,x:p.x[i]+dx*mid,y:p.y[i]+dy*mid,z:p.z[i]+dz*mid,axis:[dx/d,dy/d,dz/d]};
+    });
+    for(let i=0;i<litArea.length;i++){
+      if(litArea[i]>0)relief[i]=(relief[i]*p.radius[i]**2+lightSum[i])/(p.radius[i]**2+litArea[i]);
+    }
+    soilNecks.collarCount=soilNecks.collars.reduce((count,c)=>count+Number(!!c),0);
+  }
+  function coreRadius(i){
+    const fill=p.bound[i]? .96+.04*Math.min(1,packing[i]/4):.81;
+    return soilCoreRadius(p,i,soilNecks.paid)*fill;
   }
   const filteredSoil=new Uint32Array(5);
   function packedCore(cx,cy,cz,r,inks,cuts,i){
@@ -286,7 +305,7 @@ export function renderer(canvas){
     // narrower opaque core. No fragment extends into a pore between grains.
     const top=Math.max(0,Math.ceil(cy-r)),bottom=Math.min(rows-1,Math.floor(cy+r)),rr=r*r;
     const fine=(p.fineMass?.[i]??0)/p.mass[i];
-    const px=(i*17)&31,py=(i*11)&31,pz=(i*23)&31,unit=(35+23*fine)/scale;
+    const px=(i*17)&31,py=(i*11)&31,pz=(i*23)&31,unit=(52+36*fine)/scale;
     // A subpixel handful of sand contributes its mean colour. Continuously
     // restore the individual grains as their footprints become resolvable.
     const resolved=saturate(4/unit-.28),richness=saturate(cuts*2.7/255);
@@ -315,8 +334,46 @@ export function renderer(canvas){
       }
     }
   }
+  function earthInk(palette,value){
+    const t=clamp(value,0,4),a=Math.floor(t),b=Math.min(4,a+1);
+    return ramps[palette][Math.round(levels[a]+(levels[b]-levels[a])*(t-a))];
+  }
+  function soilTone(w,i,layer,z){
+    const k=p.site[i],core=fieldPalette(w,layer,k)??(foodBands[k]>=5?LOAM:MATRIX);
+    return earthInk(core,depthTone(z)+relief[i]-.68);
+  }
+  // Intersect the viewing ray with the radial cylinder and the two physical
+  // end planes. The central part inside either core is already depth-tested.
+  function collarPixels(q,r,half,axis,ink,i,j){
+    const nx=dot(axis,frame[0]),ny=dot(axis,frame[1]),nz=dot(axis,frame[2]);
+    const side=nx*nx+ny*ny;
+    const rx=Math.abs(nx)*half+r*Math.sqrt(Math.max(0,1-nx*nx));
+    const ry=Math.abs(ny)*half+r*Math.sqrt(Math.max(0,1-ny*ny));
+    const xmin=Math.max(0,Math.ceil(q.x-rx)),xmax=Math.min(cols-1,Math.floor(q.x+rx));
+    for(let y=Math.max(0,Math.ceil(q.y-ry));y<=Math.min(rows-1,Math.floor(q.y+ry));y++){
+      const dy=y-q.y;
+      for(let x=xmin;x<=xmax;x++){
+        const dx=x-q.x,k=dx*nx+dy*ny;
+        const radial=dx*dx+dy*dy-k*k-r*r;
+        let front=Infinity,back=-Infinity;
+        if(side>1e-10){
+          const b=k*nz,disc=b*b-side*radial;
+          if(disc<0)continue;
+          const h=Math.sqrt(disc);front=(b+h)/side;back=(b-h)/side;
+        }else if(radial>0)continue;
+        if(Math.abs(nz)>1e-7){
+          const mid=-k/nz,span=half/Math.abs(nz);
+          front=Math.min(front,mid+span);back=Math.max(back,mid-span);
+        }else if(Math.abs(k)>half)continue;
+        const at=y*cols+x,z=q.z+front;
+        if(front<back||z<depth[at])continue;
+        pixels[at]=ink;depth[at]=z;ids[at]=(k+nz*front<0?i:j)+1;
+      }
+    }
+  }
   function minerals(w,layer){
     grainPacking(w);visibleSites.fill(0);
+    if(soilInks?.length!==p.count)soilInks=new Uint32Array(p.count);else soilInks.fill(0);
     const bound=p.used??p.count,inks=new Uint32Array(5);
     for(let i=0;i<bound;i++){
       if(!(p.mass[i]>0))continue;
@@ -330,12 +387,18 @@ export function renderer(canvas){
       const side=-.50*(p.x[i]*frame[0][0]+p.y[i]*frame[0][1]+p.z[i]*frame[0][2])/reach-
         .62*(p.x[i]*frame[1][0]+p.y[i]*frame[1][1]+p.z[i]*frame[1][2])/reach;
       const tone=depthTone(cz)+side+(layer==='terrain'?relief[i]:0),diameter=clamp(rp/(Math.sqrt(n)*.88),1,1.2*ratio+.4);
-      const fill=p.bound[i]? .96+.04*Math.min(1,packing[i]/4):.81;
       const core=layer==='terrain'?(band>=5?LOAM:MATRIX):palette;
       const matrixTone=tone-.68+.53*(fine-.5)+.28*(sampleOffsets[4*offset+3]-.5);
-      inks[0]=hue(FOOD_LIGHT,matrixTone+.37);inks[1]=hue(FOOD_DARK,matrixTone+.21);
-      inks[2]=hue(palette,matrixTone+.53);inks[3]=hue(core,matrixTone);inks[4]=hue(core,matrixTone-.37);
-      packedCore(cx,cy,cz,soilCoreRadius(p,i,soilNecks.paid)*scale*fill,inks,band*4.9,i);
+      inks[0]=earthInk(FOOD_LIGHT,matrixTone+.37);inks[1]=earthInk(FOOD_DARK,matrixTone+.21);
+      inks[2]=earthInk(palette,matrixTone+.53);inks[3]=earthInk(core,matrixTone);inks[4]=earthInk(core,matrixTone-.37);
+      soilInks[i]=inkOver(inks[3],inks[1],band*.047);
+      packedCore(cx,cy,cz,coreRadius(i)*scale,inks,band*4.9,i);
+      // Fines in a bound parcel already cover its solid surface continuously.
+      // Only a loose parcel has a scattering of exposed coarse grains.
+      if(p.bound[i]){
+        if(rp<.65)mark(cx,cy,cz,1,inks[3],i+1);
+        continue;
+      }
       for(let j=0;j<n;j++){
         const s=((offset+j*93)&1023)*4,vx=sampleOffsets[s],vy=sampleOffsets[s+1],vz=sampleOffsets[s+2];
         const z=cz+rp*(vx*frame[2][0]+vy*frame[2][1]+vz*frame[2][2]);
@@ -348,6 +411,14 @@ export function renderer(canvas){
     }
     for(let e=0;e<soilNecks.a.length;e++){
       const i=soilNecks.a[e],j=soilNecks.b[e],r=soilNeckRadius(soilNecks.volumes[e])*scale;
+      const c=soilNecks.collars[e];
+      if(c){
+        const q=project(c.x,c.y,c.z,temp),radius=c.radius*scale,half=(c.to-c.from)*.5*scale;
+        if(!visible(q.x,q.y,q.z,radius+half+1))continue;
+        const mixed=inkOver(soilInks[i]||soilTone(w,i,layer,q.z),soilInks[j]||soilTone(w,j,layer,q.z),.5);
+        collarPixels(q,radius,half,c.axis,mixed,i,j);
+        continue;
+      }
       const t=p.radius[i]/(p.radius[i]+p.radius[j]);
       const q=project(p.x[i]+(p.x[j]-p.x[i])*t,p.y[i]+(p.y[j]-p.y[i])*t,p.z[i]+(p.z[j]-p.z[i])*t,temp);
       if(!visible(q.x,q.y,q.z,r+1))continue;
@@ -601,7 +672,7 @@ export function renderer(canvas){
       const set=gripByCell.get(key);if(set)set.push(item);else gripByCell.set(key,[item]);
     }
     for(const b of w.animals){
-      const grip=b.crawl?.support;if(!grip?.point||!grip.normal)continue;
+      const grip=b.crawl?.support;if(!grip?.point||!grip.normal||grip.kind==='gel')continue;
       const foot=part(b,grip.foot),carrier=grip.kind==='cell'?bodies.get(grip.id):null;
       const radius=carrier?part(carrier,grip.part)?.r:p.mass[grip.id]>0?p.radius[grip.id]:0;
       if(!(foot?.r>0&&radius>0)||grip.kind==='cell'&&!carrier)continue;
@@ -768,7 +839,7 @@ export function renderer(canvas){
       const slot=selection.sourceId?w.animals.length+i:i;
       if(i>=0&&visiblePart(-1-slot*32-idx,q,parts[idx].r*scale))ring(q.x/ratio,q.y/ry,Math.max(7,parts[idx].r*cssScale+4));
     }
-    draw.stats={raster:[cols,rows],materialTones:levels.length,soilContacts:soilNecks?.volumes.length??0,water:waterStats};
+    draw.stats={raster:[cols,rows],materialTones:levels.length,soilContacts:soilNecks?.volumes.length??0,soilCollars:soilNecks?.collarCount??0,water:waterStats};
   }
   function hit(x,y){
     x=Math.floor(x*ratio);y=Math.floor(y*ry);

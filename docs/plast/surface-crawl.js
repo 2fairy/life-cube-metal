@@ -1,3 +1,5 @@
+import {traceTransfer} from './material-trace.js';
+import {loadBearingGel} from './gel-support.js';
 // Motor coordinates live in physical space. Logical atlas addresses describe
 // the contacted carrier. They never determine the next Cartesian position.
 import {bodyParts} from './body.js';
@@ -26,7 +28,7 @@ function adjacent(ctx,foot,travel,owner){
         for(let k=Math.floor((foot.z-R)/pitch);k<=Math.floor((foot.z+R)/pitch);k++){
           const bin=g.bins.get(key(i,j,k));if(!bin)continue;
           for(const q of bin){
-            if(q.kind==='cell'&&q.id===owner)continue;
+            if(q.kind==='cell'&&q.id===owner||q.attachedOwner===owner)continue;
             const h=foot.r+q.r+travel+tolerance;
             if((foot.x-q.x)**2+(foot.y-q.y)**2+(foot.z-q.z)**2<=h*h)result.push(q);
           }
@@ -41,6 +43,11 @@ export function prepareSurfaceCrawl(w){
   for(let i=0;i<(p.used??p.count);i++){
     if(!(p.mass[i]>0&&p.radius[i]>0))continue;
     const q={x:p.x[i],y:p.y[i],z:p.z[i],r:p.radius[i],kind:'grain',id:i,part:0,site:p.site[i]};
+    insert(ctx.groups[q.r>.65?1:0],q);
+  }
+  for(const bead of loadBearingGel(w)){
+    const q={x:bead.x,y:bead.y,z:bead.z,r:bead.radius,kind:'gel',id:bead.id,part:0,site:bead.site,ownerId:bead.ownerId,
+      attachedOwner:bead.attached?bead.ownerId:null};
     insert(ctx.groups[q.r>.65?1:0],q);
   }
   for(const b of w.animals){
@@ -66,7 +73,7 @@ export function prepareSurfaceCrawl(w){
 export function physicalGrip(q,foot,index){
   const d=sub(foot,q),length=norm(d),normal=unit(d);
   if(!normal)return null;
-  return {kind:q.kind,id:q.id,part:q.part??0,foot:index,site:q.site,
+  return {kind:q.kind,id:q.id,part:q.part??0,foot:index,site:q.site,...(q.kind==='gel'?{ownerId:q.ownerId}:{}),
     point:plus(q,normal,q.r),normal,gap:length-q.r-foot.r};
 }
 const touching=(g,r)=>g&&g.gap<=tolerance&&g.gap>=-.025*r;
@@ -147,12 +154,12 @@ export function crawlOnSurface(w,ctx,b,heading,desired,dt){
     const options=adjacent(ctx,f,limit+.002,b.id);
     for(const q of options){
       const g=physicalGrip(q,f,f.part);if(!touching(g,f.r))continue;
-      const score=(same(g,state.support)?1:0)+(q.kind==='cell'?1.5:0)-Math.abs(g.gap);
+      const score=(same(g,state.support)?1:0)+(q.kind==='cell'?1.5:q.kind==='gel'?.6:0)-Math.abs(g.gap);
       if(score>rank){rank=score;support=q;foot=f;candidates=options;startGrip=g;}
     }
   }
   const from=bodyPosition(w,b);
-  state.last={time:w.time,from,to:{...from},requested:limit,travel:0,liveTravel:0,changes:[],start:startGrip,end:startGrip};
+  state.last={time:w.time,from,to:{...from},requested:limit,travel:0,liveTravel:0,gelTravel:0,gelCost:0,changes:[],start:startGrip,end:startGrip};
   if(!support){state.support=null;return false;}
   const canEnter=q=>!w.height||canMoveTo(b.ecotype,w.height[state.site],w.height[q.site],w.sea);
   if(!canEnter(support))return false;
@@ -175,15 +182,21 @@ export function crawlOnSurface(w,ctx,b,heading,desired,dt){
         tangent=norm(slide)>.15?unit(slide):unit(perp);
       }
     }
-    const R=support.r+foot.r,theta=Math.min(.18,remaining/R);
+    // Drag across wet polymer scales with the finite contact pad area.
+    // The existing motor's speed bound and the remaining energy both apply.
+    const drag=support.kind==='gel'?.18*foot.r**2*(1+.5*(b.genes?.adhesion??.5)):0;
+    const available=drag?Math.min(remaining,(b.energy-state.last.gelCost)/drag):remaining;
+    if(available<=.00001)break;
+    const R=support.r+foot.r,theta=Math.min(.18,available/R);
     const {hit,angle}=firstArcHit(support,n,tangent,R,theta,candidates,foot.r);
     const normal=plus({x:n.x*Math.cos(angle),y:n.y*Math.cos(angle),z:n.z*Math.cos(angle)},tangent,Math.sin(angle));
     // Preserve the measured start separation instead of spending unbounded
     // displacement on a snap to the mathematical contact sphere.
     const before=point,next=plus(support,normal,R);
     const paid=Math.max(R*angle,norm(sub(next,before)));
-    if(paid>remaining+.000001)break;
+    if(paid>available+.000001)break;
     point=next;remaining-=paid;state.last.travel+=paid;
+    if(drag){state.last.gelTravel+=paid;state.last.gelCost+=paid*drag;}
     if(support.kind==='cell'){
       state.last.liveTravel+=paid;
       const other=support.body;
@@ -211,6 +224,11 @@ export function crawlOnSurface(w,ctx,b,heading,desired,dt){
   for(const a of ['x','y','z'])state.position[a]+=displacement[a];
   state.distance+=state.last.travel;state.liveDistance+=state.last.liveTravel;
   state.last.to=plus(from,displacement,1);state.last.end=grip;state.support=grip;
+  if(state.last.gelCost){
+    const cost=Math.min(b.energy,state.last.gelCost),site=grip.site;
+    traceTransfer(w,'energy:'+b.id,'detritus:'+site,cost,b.energy,'metabolic_waste',site,b.id);
+    b.energy-=cost;w.detritus[site]+=cost;state.last.gelCost=cost;
+  }
   state.site=grip.site;
   return true;
 }
@@ -232,6 +250,8 @@ export function recordCrawlPose(w,b){
   const attained=last.travel*fraction,live=last.liveTravel*fraction;
   c.attainedDistance=(c.attainedDistance??0)+attained-(last.attainedTravel??0);
   c.attainedLiveDistance=(c.attainedLiveDistance??0)+live-(last.attainedLiveTravel??0);
-  last.actual=p;last.attainedTravel=attained;last.attainedLiveTravel=live;
+  const gel=(last.gelTravel??0)*fraction;
+  c.attainedGelDistance=(c.attainedGelDistance??0)+gel-(last.attainedGelTravel??0);
+  last.actual=p;last.attainedTravel=attained;last.attainedLiveTravel=live;last.attainedGelTravel=gel;
   last.correction=norm(sub(p,last.to));
 }

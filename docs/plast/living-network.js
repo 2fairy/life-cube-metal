@@ -145,7 +145,7 @@ export function triangleDistanceSquared(px,py,pz,a,b,c) {
 
 // Every material sphere occupies its complete grid footprint. Optical grain
 // samples never participate in tests. No maximum grain radius is assumed.
-function solidIndex(p){
+export function solidIndex(p){
   const scale=1.6,bins=new Map();
   for(let i=0;i<(p.used??p.count);i++){
     if(!(p.mass[i]>0))continue;
@@ -861,6 +861,56 @@ function triangleFan(f){
 // The buckling strain is the surplus slant length over the constrained chord.
 // Pressure on one side resolves the two elastic solutions. Support distance
 // comes from the current three-dimensional vascular tree, never texture UVs.
+// A bowed rib can unload a grazing contact while both endpoints stay fixed.
+// Its paid volume is preserved while the cord and attached panels move.
+export function tryReleaseBend(e, index, incident=[]) {
+  if (!e.mid || (e.adjacent??0)!==incident.length || e.petiole) return false;
+  const target=middle(e.a,e.b), shift=vector(e.mid,target);
+  if(dot(shift,shift)<1e-8) return false;
+  const radius=Math.sqrt(e.mass/(Math.PI*Math.max(.01,distance(e.a,e.b))));
+  if(intersectsSolid(index,e.a,e.b,null,radius)) return false;
+  const margin=Math.max(radius,e.radius), {p,scale,bins}=index;
+  const nodes=[e.a,e.b,e.mid,target], lo={}, hi={};
+  for(const d of ['x','y','z']){
+    lo[d]=Math.floor((Math.min(...nodes.map(n=>n[d]))-margin)/scale);
+    hi[d]=Math.floor((Math.max(...nodes.map(n=>n[d]))+margin)/scale);
+  }
+  const touched=new Set();
+  for(let x=lo.x;x<=hi.x;x++)for(let y=lo.y;y<=hi.y;y++)for(let z=lo.z;z<=hi.z;z++)
+    for(const i of bins.get(bucket(x,y,z))??[])touched.add(i);
+  for(const i of touched){
+    const g={x:p.x[i],y:p.y[i],z:p.z[i]};
+    for(const end of [e.a,e.b]){
+      if(triangleDistanceSquared(g.x,g.y,g.z,end,e.mid,target)>=(p.radius[i]+margin)**2)continue;
+      const v=vector(end,e.mid), t=Math.max(0,Math.min(1,dot(vector(end,g),v)/(dot(v,v)||1)));
+      const on=offset(end,v,t), normal=vector(g,on), gap=Math.sqrt(dot(normal,normal))-p.radius[i]-e.radius;
+      // Free material on this side would newly enter the swept tube, or
+      // the contacting wall would drive the cord inward or crush its core.
+      if(gap>=0 || gap < -.5*e.radius || dot(shift,normal)<=0)return false;
+    }
+  }
+  // A loaded wall may relax only as a connected piece. Sweep BOTH triangles
+  // adjacent to the moving rim sample. The distance function of a moving
+  // triangle is 1-Lipschitz in the maximum vertex displacement, so the
+  // half-step margin covers every continuous intermediate position.
+  const length=Math.sqrt(dot(shift,shift)),steps=Math.max(1,Math.ceil(length/.045));
+  for(const f of incident){
+    if(!f.center||!f.edgeMids)return false;
+    const ring=triangleFan(f),at=ring.indexOf(e.mid);if(at<0)return false;
+    for(const fixed of [ring[(at+5)%6],ring[(at+1)%6]]){
+      const base=vector(fixed,f.center),normal=cross(base,vector(fixed,e.mid)),future=cross(base,vector(fixed,target));
+      if(dot(normal,future)<.25*dot(normal,normal))return false;
+      for(let j=0;j<steps;j++){
+        const sample=offset(e.mid,shift,(j+.5)/steps);
+        if(intersectsSolid(index,fixed,sample,f.center,.5*f.thickness+length/(2*steps)))return false;
+      }
+    }
+  }
+  Object.assign(e.mid,target);
+  e.radius=radius;
+  return true;
+}
+
 function contactOnPatch(f,solids){
   const ring=triangleFan(f);
   for(let i=0;i<6;i++)if(intersectsSolid(solids,ring[i],ring[(i+1)%6],f.center,f.thickness*.5))return true;
@@ -1138,6 +1188,13 @@ export function advanceLivingNetwork(w,dt) {
     for(const f of net.patches)if(f.center)f.encroached=contactOnPatch(f,solids);
     for(const e of net.segments)if(e.mid)e.encroached=intersectsSolid(solids,e.a,e.mid,null,e.radius)||
       intersectsSolid(solids,e.mid,e.b,null,e.radius);
+    const adjacent=new Map();
+    for(const f of net.patches)for(const id of f.ribs){if(!adjacent.has(id))adjacent.set(id,[]);adjacent.get(id).push(f);}
+    for(const e of net.segments)if(e.encroached&&tryReleaseBend(e,solids,adjacent.get(e.id)??[])){
+      e.encroached=false;
+      net.releasedBends=(net.releasedBends??0)+1;
+      net.bendProtectedMass=(net.bendProtectedMass??0)+e.mass;
+    }
   }
   if(sheets)for(const e of net.segments)for(const n of [e.a,e.b]){
     if(n.elastic){n.x-=n.elastic.x;n.y-=n.elastic.y;n.z-=n.elastic.z;delete n.elastic;}

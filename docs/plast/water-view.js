@@ -38,28 +38,61 @@ function grainVoxels(p){
 
 // True joint between the two spheres (or their wet envelopes), approached
 // over both grain walls. The camera and projected separation never enter.
-function runoffPath(p,i,j){
-  if(!(p.mass[i]>0&&p.mass[j]>0)||!materialContact(p,i,j))return;
+function runoffPath(p,i,j,volume){
+  if(!(volume>0&&p.mass[i]>0&&p.mass[j]>0)||!materialContact(p,i,j))return;
   const a=site(p,i),b=site(p,j),d=separation(a,b);
   if(d<1e-6)return;
   const u=b.map((v,k)=>(v-a[k])/d),n=wall(p,i),m=wall(p,j);
-  // The flow runs around the wet throat instead of through the zero-area
-  // point where two dry spheres touch. A detached shell bears no open river.
   const wetted=k=>Math.cbrt(p.radius[k]**3+(p.film?.[k]??p.water?.[k]??0)/unitSphere);
-  const ri=wetted(i),rj=wetted(j);
-  if(d>ri+rj+1e-7||d<=Math.abs(ri-rj))return;
-  const ax=(d*d+ri*ri-rj*rj)/(2*d),rr=Math.sqrt(Math.max(0,ri*ri-ax*ax));
-  const mid=add(a,u,ax),up=n.map((v,k)=>v+m[k]),along=up.reduce((s,v,k)=>s+v*u[k],0);
+  const wi=wetted(i),wj=wetted(j);
+  if(d>wi+wj+1e-7||d<=Math.abs(wi-wj))return;
+  const up=n.map((v,k)=>v+m[k]),along=up.reduce((s,v,k)=>s+v*u[k],0);
   const tangent=normalise(...up.map((v,k)=>v-along*u[k]));
-  if(rr>0&&Math.hypot(...tangent)<.5)return;
-  const joint=add(mid,tangent,rr);
-  function arc(c,w,r){
-    const toward=normalise(...joint.map((v,k)=>v-c[k]));
-    const out=[];
-    for(const t of [0,.33,.67])out.push(add(c,normalise(...bary(w,toward,t)),r));
-    return out;
+  if(Math.hypot(...tangent)<.5)return;
+  const scalar=(p,q)=>p[0]*q[0]+p[1]*q[1]+p[2]*q[2];
+  const rA=p.radius[i],rB=p.radius[j],axis0=(d*d+rA*rA-rB*rB)/(2*d),axisSlope=(rA-rB)/d;
+  const nU=scalar(n,u),mU=scalar(m,u),nT=scalar(n,tangent),mT=scalar(m,tangent);
+  let radius=Math.sqrt(volume/(PI*Math.max(.05,d))),ri,rj,ax,rr,ta,tb,count;
+  // Solving the two offset radii needs only scalar lengths and angles. The
+  // final radius uses the exact chord lengths of the single polygon we emit.
+  for(let iter=0;iter<3;iter++){
+    ri=rA+radius;rj=rB+radius;ax=axis0+radius*axisSlope;
+    rr=Math.sqrt(Math.max(0,ri*ri-ax*ax));
+    ta=Math.acos(Math.max(-1,Math.min(1,(ax*nU+rr*nT)/ri)));
+    tb=Math.acos(Math.max(-1,Math.min(1,((ax-d)*mU+rr*mT)/rj)));
+    count=Math.max(3,Math.min(32,Math.ceil(Math.max(ta*Math.sqrt(ri/(.8*radius)),tb*Math.sqrt(rj/(.8*radius))))));
+    const length=2*count*(ri*Math.sin(ta/(2*count))+rj*Math.sin(tb/(2*count)));
+    if(!(length>1e-5))return;
+    const updated=Math.sqrt(volume/(PI*length)),done=Math.abs(updated-radius)<.002*radius;
+    radius=updated;if(done)break;
   }
-  return [...arc(a,n,p.radius[i]),joint,...arc(b,m,p.radius[j]).reverse()];
+  const joint=[a[0]+ax*u[0]+rr*tangent[0],a[1]+ax*u[1]+rr*tangent[1],a[2]+ax*u[2]+rr*tangent[2]];
+  const path=new Array(2*count+1);path[count]=joint;
+  function arc(c,normal,theta,r,pos,stride){
+    const sine=Math.sin(theta),cosine=Math.cos(theta),inv=sine>1e-8?1/sine:0;
+    const co=Math.cos(theta/count),si=Math.sin(theta/count);
+    let x=normal[0],y=normal[1],z=normal[2];
+    let tx=((joint[0]-c[0])/r-cosine*x)*inv,ty=((joint[1]-c[1])/r-cosine*y)*inv,tz=((joint[2]-c[2])/r-cosine*z)*inv;
+    for(let k=0;k<count;k++,pos+=stride){
+      path[pos]=[c[0]+r*x,c[1]+r*y,c[2]+r*z];
+      const nx=x*co+tx*si,ny=y*co+ty*si,nz=z*co+tz*si;
+      tx=tx*co-x*si;ty=ty*co-y*si;tz=tz*co-z*si;x=nx;y=ny;z=nz;
+    }
+  }
+  arc(a,n,ta,ri,0,1);arc(b,m,tb,rj,2*count,-1);
+  // A concave crown may be under its neighbour. Check the nearest point of
+  // every finite chord, so no partly hidden chord can appear as an open river.
+  function enters(start,dx,dy,dz,inv,c,outer){
+    const x=start[0]-c[0],y=start[1]-c[1],z=start[2]-c[2];
+    const t=Math.max(0,Math.min(1,-(x*dx+y*dy+z*dz)*inv));
+    return (x+t*dx)**2+(y+t*dy)**2+(z+t*dz)**2<outer*outer;
+  }
+  const outerA=rA+.5*radius,outerB=rB+.5*radius;
+  for(let k=1;k<path.length;k++){
+    const a0=path[k-1],a1=path[k],dx=a1[0]-a0[0],dy=a1[1]-a0[1],dz=a1[2]-a0[2],inv=1/(dx*dx+dy*dy+dz*dz||1);
+    if(enters(a0,dx,dy,dz,inv,a,outerA)||enters(a0,dx,dy,dz,inv,b,outerB))return;
+  }
+  return {i,j,path,radius,volume};
 }
 
 function surfaceMesh(cells){
@@ -138,15 +171,8 @@ export function collectSurfaceWater(w){
     let v=stock+sea;
     const target=w.riverTo?.[k]??-1,flux=w.riverFlux?.[k]??0;
     if(stock>0&&flux>0&&target>=0&&target<n){
-      const path=runoffPath(p,k,target);
-      if(path){
-        let d=0;for(let j=1;j<path.length;j++)d+=separation(path[j-1],path[j]);
-        const volume=Math.min(stock,flux);
-        if(d>1e-6){
-          const radius=Math.sqrt(volume/(PI*d));
-          streams.push({i:k,j:target,path,radius,volume});channel+=volume;v-=volume;
-        }
-      }
+      const stroke=runoffPath(p,k,target,Math.min(stock,flux));
+      if(stroke){streams.push(stroke);channel+=stroke.volume;v-=stroke.volume;}
     }
     // A sub-resolution residual stays in its parcel, available to the next
     // hydraulic step; it cannot buy a full droplet at every address.
@@ -161,7 +187,16 @@ export function collectSurfaceWater(w){
       if(solid.has(at))continue;
       const pos=[x*pitch,y*pitch,z*pitch],gap=separation(pos,a)-r;
       if(gap>1.45*pitch)continue;
-      const d=separation(pos,origin);if(d<best){seed={x,y,z,at};best=d;}
+      let d=(pos[0]-origin[0])**2+(pos[1]-origin[1])**2+(pos[2]-origin[2])**2;
+      if(rd<=pitch){
+        // A parcel below one grid radius settles against a nearby wet face.
+        // Growing from that face removes two liquid-air interfaces, whereas
+        // starting a separate drop leaves both of them exposed.
+        let wet=(cells.get(at)?.v??0)/capacity;
+        for(const offset of near)wet+=(cells.get(at+offset)?.v??0)/capacity;
+        d-=.9*pitch*pitch*wet;
+      }
+      if(d<best){seed={x,y,z,at};best=d;}
     }
     if(!seed)continue;
     const queue=[seed],seen=new Set([seed.at]);
@@ -191,7 +226,8 @@ export function collectSurfaceWater(w){
 
 // Keep the transferable boundary separate from the authoritative simulation.
 // Doubles retain mesh vertices exactly, including pixel-edge intersections.
-const streamStride=25; // Two carrier IDs, radius, volume, seven xyz points.
+const streamSize=(packet,i)=>packet.streamFormat===2?packet.streams[i+4]:7;
+const streamHeader=packet=>packet.streamFormat===2?5:4;
 const reconstructions=new WeakMap();
 export function prepareWaterView(w){
   const water=collectSurfaceWater(w),pore=reconstructPoreWater(w.particles);
@@ -203,15 +239,15 @@ export function prepareWaterView(w){
   }
   const faces=new Uint32Array(5*water.faces.length);
   for(let i=0;i<water.faces.length;i++)faces.set(water.faces[i],5*i);
-  const streams=new Float64Array(streamStride*water.streams.length);
-  for(let i=0;i<water.streams.length;i++){
-    const e=water.streams[i],j=i*streamStride;
-    streams[j]=e.i;streams[j+1]=e.j;streams[j+2]=e.radius;streams[j+3]=e.volume;
-    for(let k=0;k<e.path.length;k++)streams.set(e.path[k],j+4+3*k);
+  const streams=new Float64Array(water.streams.reduce((sum,e)=>sum+5+3*e.path.length,0));
+  let j=0;
+  for(const e of water.streams){
+    streams.set([e.i,e.j,e.radius,e.volume,e.path.length],j);j+=5;
+    for(const point of e.path){streams.set(point,j);j+=3;}
   }
   const stats={ocean:water.ocean,surface:water.surface,pooled:water.pool,channel:water.channel,
     unresolved:water.unresolved,streams:water.streams.length,facets:water.faces.length,pore:pore.volume,voxel:water.voxel};
-  return {vertices,faces,streams,poreXYZ:pore.xyz.slice(),poreCarrier:pore.carrier.slice(),stats,
+  return {vertices,faces,streams,streamFormat:2,poreXYZ:pore.xyz.slice(),poreCarrier:pore.carrier.slice(),stats,
     seed:w.seed,time:w.time,tick:Math.floor(w.time+1e-8),revision:w.particles.revision};
 }
 export function attachWaterView(w,packet){
@@ -227,11 +263,11 @@ function waterView(w){
   return packet;
 }
 export function strongestSurfaceStream(w){
-  const a=waterView(w).streams;if(!a.length)return null;
+  const packet=waterView(w),a=packet.streams;if(!a.length)return null;
   let best=0;
-  for(let i=streamStride;i<a.length;i+=streamStride)if(a[i+3]>a[best+3])best=i;
-  const path=[];
-  for(let i=best+4;i<best+streamStride;i+=3)path.push([a[i],a[i+1],a[i+2]]);
+  for(let i=0;i<a.length;i+=streamHeader(packet)+3*streamSize(packet,i))if(a[i+3]>a[best+3])best=i;
+  const path=[],start=best+streamHeader(packet),count=streamSize(packet,best);
+  for(let i=start;i<start+3*count;i+=3)path.push([a[i],a[i+1],a[i+2]]);
   return {i:a[best],j:a[best+1],radius:a[best+2],volume:a[best+3],path};
 }
 
@@ -303,17 +339,18 @@ function shadePools(packet,{project,visible,scale,cols,rows,pixels,depth,ids,ink
 
 export function drawWater(w,layer,{project,visible,scale,cols,rows,pixels,depth,ids,inkOver}){
   if(layer!=='terrain'&&layer!=='rivers')return;
-  const packet=waterView(w),streams=packet.streams,points=Array.from({length:7},()=>({}));
+  const packet=waterView(w),streams=packet.streams,points=[];
   shadePools(packet,{project,visible,scale,cols,rows,pixels,depth,ids,inkOver});
-  for(let e=0;e<streams.length;e+=streamStride){
+  for(let e=0;e<streams.length;e+=streamHeader(packet)+3*streamSize(packet,e)){
+    const count=streamSize(packet,e);
     const radius=streams[e+2],width=2*radius*scale;
     // The highest possible coverage is at the centre of the optical chord.
     // Cull the entire segment if every one of its pixels would be discarded.
     if(width<.055||Math.min(1,width)*(-Math.expm1(-4.6*radius))<=.02)continue;
-    for(let k=0,j=e+4;k<7;k++,j+=3)project(streams[j],streams[j+1],streams[j+2],points[k]);
-    for(let i=1;i<points.length;i++){
+    for(let k=0,j=e+streamHeader(packet);k<count;k++,j+=3)project(streams[j],streams[j+1],streams[j+2],points[k]??={});
+    for(let i=1;i<count;i++){
       const a=points[i-1],b=points[i],dx=b.x-a.x,dy=b.y-a.y,len=dx*dx+dy*dy;
-      const r=width*.5,extent=r+.5,id=streams[e+(i<4?0:1)]+1;
+      const r=width*.5,extent=r+.5,id=streams[e+(i<=Math.floor(count/2)?0:1)]+1;
       if(!visible(a.x,a.y,a.z,Math.max(Math.abs(dx),Math.abs(dy))+extent))continue;
       for(let y=Math.max(0,Math.ceil(Math.min(a.y,b.y)-extent));y<=Math.min(rows-1,Math.floor(Math.max(a.y,b.y)+extent));y++){
         for(let x=Math.max(0,Math.ceil(Math.min(a.x,b.x)-extent));x<=Math.min(cols-1,Math.floor(Math.max(a.x,b.x)+extent));x++){

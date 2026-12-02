@@ -1,11 +1,12 @@
-import {advanceColonyGel} from './colony-gel.js';
-import {advanceLivingNetwork} from './living-network.js?v=canopy-1';
+import {reconcileGelPads} from './gel-support.js';
+import {advanceColonyGel} from './colony-gel.js?v=sediment-2';
+import {advanceLivingNetwork} from './living-network.js?v=sediment-2';
 import {initializeParticles,advanceParticles,randomUnit,bodyPosition,bodyFrame,neighboringMaterial,materialContact,rootExchangeSite} from './particle-world.js?v=cycles-1';
 import {points,neighbors,size,cell,area,dot} from './surface.js?v=geodesic2';
 import {bodyParts,cellRadius,attachCell,solveContacts} from './body.js';
-import {resolveVolumeContacts,groundSurfaceIndex} from './volume-contacts.js?v=gel-1';
-import {settleRemains} from './remains-settling.js';
-import {prepareSurfaceCrawl,crawlOnSurface,applySurfaceReactions} from './surface-crawl.js';
+import {resolveVolumeContacts,groundSurfaceIndex} from './volume-contacts.js?v=sediment-2';
+import {settleRemains} from './remains-settling.js?v=sediment-2';
+import {prepareSurfaceCrawl,crawlOnSurface,applySurfaceReactions} from './surface-crawl.js?v=sediment-2';
 import {founderSites} from './habitats.js';
 import {emptyDiet,absorbAtRoot,forageAtRest,gatherCompost,deliverCompost,feedOnContact} from './nutrition.js?v=cycles-1';
 export {describeDiet} from './nutrition.js?v=cycles-1';
@@ -870,6 +871,6 @@ export function step(w,dt){
     }
   }
   advanceLivingNetwork(w,dt);
-  advanceColonyGel(w,dt);
+  advanceColonyGel(w,dt);reconcileGelPads(w);
   finishChronicleStep(w);
 }

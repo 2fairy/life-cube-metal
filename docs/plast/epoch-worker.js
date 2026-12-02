@@ -1,5 +1,5 @@
-import {prepareWaterView} from './water-view.js';
-import {step} from './world.js?v=canopy-1';
+import {prepareWaterView} from './water-view.js?v=sediment-2';
+import {step} from './world.js?v=sediment-2';
 
 let world, seen, running=false, horizon, lastProgress, needWater=false, awaitingJunction=false;
 function reachedStructure(kind){

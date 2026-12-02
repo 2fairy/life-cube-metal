@@ -7,7 +7,7 @@ import {mountTimeline} from './timeline.js';
 import {describeDiet,rootLight,habitat,LAT,sample,RADIUS,clamp,createWorld,step} from './world.js?v=geodesic2';
 import {renderer,viewScale} from './particle-view.js';
 import {bodyParts} from './body.js';
-import {attachWaterView,strongestSurfaceStream} from './water-view.js';
+import {attachWaterView,strongestSurfaceStream} from './water-view.js?v=sediment-2';
 import {axes} from './orbit-camera.js';
 import {openingView,tissueView,contactField,bodyView} from './observer-view.js?v=fronts-1';
 const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),touches=new Map();
@@ -74,7 +74,7 @@ function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
 function startEpoch(){
   if(epochWorker)return;
   paused=false;acc=0;playLabel();
-  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=canopy-1',import.meta.url),{type:'module'});
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js?v=sediment-2',import.meta.url),{type:'module'});
   $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
   worker.onmessage=({data})=>{
     if(worker!==epochWorker)return;
@@ -322,7 +322,7 @@ function draw(now,interactive){
       'Шарик №'+selection.site.gel+' больше не существует отдельно';
   }else if(selection?.site?.stream){
     const from=selection.site.stream.i,to=selection.site.stream.j,flux=w.riverTo[from]===to?w.riverFlux[from]:0;
-    $('inspect').textContent='Русло '+from+' → '+to+' · расход '+number2(flux)+' ед./с\n'+$('inspect').textContent;
+    $('inspect').textContent='Русло '+from+' → '+to+' · расход '+measureStock(flux)+' ед./с\n'+$('inspect').textContent;
   }else if(selection?.site?.patch){
     $('inspect').textContent=patch?'Перепонка №'+patch.id+' · семейство №'+patch.family+' · продуцент №'+patch.ownerId+
       '\nМасса ткани '+number2(patch.mass)+' · прогиб '+number2(patch.foldDepth??0)+
@@ -690,9 +690,10 @@ function describe(b){
       (shade?'\nСоседние пластины задержали '+shade+'% прямого света':'')+
       (b.lastCultivation?' · получено питание от №'+b.lastCultivation.carrierId:'');
   }
-  const action=b.sharing?'Передаёт пищу соседу':b.defending?'Вытесняет чужака':b.grazing?'Ест растение':b.breakingDown?'Разлагает органику':b.hunting?'Преследует добычу':b.scar?'Уходит после укуса':b.load>.15?'Переносит грунт':b.rest?'Остановилась':b.crawl?(b.crawl.last?.travel>0?'Ползёт':b.crawl.support?'Опирается':'Остановилась'):'Движется';
+  const action=b.sharing?'Передаёт пищу соседу':b.defending?'Вытесняет чужака':b.grazing?'Ест растение':b.breakingDown?'Разлагает органику':b.hunting?'Преследует добычу':b.scar?'Уходит после укуса':b.load>.15?'Переносит грунт':b.rest?'Остановилась':b.crawl?((b.crawl.last?.attainedTravel??b.crawl.last?.travel)>0?'Ползёт':b.crawl.support?'Опирается':'Остановилась'):'Движется';
   const support=b.crawl?.support;
   const surface=support?.kind==='cell'?'Опора — клетка '+((support.part??0)+1)+' особи №'+support.id:
+    support?.kind==='gel'?'Опора — шарик слизи №'+support.id+(support.ownerId?' · вклад особи №'+support.ownerId:''):
     support?.kind==='grain'?'Опора — зерно №'+support.id:b.crawl?'Без опоры':'';
   return who+'\n'+action+(b.lastMeal?.sourceId?' · пища от №'+b.lastMeal.sourceId:' · запас '+b.energy.toFixed(1))+
     (surface?'\n'+surface:'')+'\n'+describeDiet(b)+(b.group?' · группа №'+b.group.id:'');
@@ -846,7 +847,7 @@ function dispatchClock(){
   if(ticks<Math.max(1,Math.floor(speed*interval/clockStep))||liveClock?.busy)return;
   if(!liveClock){
     let worker;
-    try{worker=new Worker(new URL('./epoch-worker.js?v=canopy-1',import.meta.url),{type:'module'});}
+    try{worker=new Worker(new URL('./epoch-worker.js?v=sediment-2',import.meta.url),{type:'module'});}
     catch{clockDisabled=true;return;}
     const session=liveClock={worker,busy:false,source:null,trace:null};
     worker.onmessage=({data})=>{

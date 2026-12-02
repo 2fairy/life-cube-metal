@@ -1,5 +1,5 @@
 import {cellRadius} from './body.js';
-import {groundSurfaceIndex,nearestGroundSurface} from './volume-contacts.js?v=gel-1';
+import {groundSurfaceIndex,nearestGroundSurface} from './volume-contacts.js?v=sediment-2';
 import {traceTransfer} from './material-trace.js';
 
 // Each unit of dry polymer occupies 1/8 world volume. Hydration is paid

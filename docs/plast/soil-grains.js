@@ -62,3 +62,28 @@ export function soilCoreRadius(p,grain,paid){
   return p.radius[grain]*Math.cbrt(Math.max(0,1-paid[grain]/p.mass[grain]));
 }
 export function soilNeckRadius(volume) {return Math.cbrt(volume/sphereVolume);}
+
+// Fill the surface depression between the two remaining cores. The material
+// occupies a circular collar only outside their union. Integrating each
+// spherical cap gives the added volume without counting solid already there.
+export function soilCollar(distance, left, right, volume) {
+  if (!(volume > 0 && left > 0 && right > 0 && distance > Math.abs(left-right))) return null;
+  const gap = Math.max(0,distance-left-right);
+  const seam = .5*(distance+(left-right)*(left+right)/distance);
+  if (gap===0 && (seam<=0 || seam>=distance)) return null;
+  const endLeft = Math.min(left,seam), endRight = Math.min(right,distance-seam);
+  let lo=Math.sqrt(Math.max(0,left*left-endLeft*endLeft)),hi=Math.min(left,right);
+  function added(r) {
+    const a=Math.sqrt(Math.max(0,left*left-r*r)),b=Math.sqrt(Math.max(0,right*right-r*r));
+    const l=endLeft-a,h=endRight-b;
+    return Math.PI*(gap*r*r+l*l*(a+l/3)+h*h*(b+h/3));
+  }
+  if (added(hi)<volume) return null;
+  for (let i=0;i<15;i++) {
+    const r=(lo+hi)*.5;
+    if (added(r)<volume) lo=r; else hi=r;
+  }
+  const radius=(lo+hi)*.5;
+  return {radius,from:Math.sqrt(Math.max(0,left*left-radius*radius)),
+    to:distance-Math.sqrt(Math.max(0,right*right-radius*radius))};
+}
