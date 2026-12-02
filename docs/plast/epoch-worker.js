@@ -1,0 +1,32 @@
+import {step} from './world.js?v=geodesic2';
+
+let world, seen, running=false, horizon, lastProgress;
+function finish(reason,event=null){
+  running=false;
+  self.postMessage({reason,eventId:event?.id,world});
+  world=null;
+}
+function advance(){
+  if(!running)return;
+  // Bound each physics step and yield to cancellation between batches.
+  const start=performance.now();
+  do{
+    step(world,.125);
+    const latest=world.events.at(-1);
+    if(latest && latest.id>seen){
+      const event=world.events.find(e=>e.id>seen && e.significant);
+      if(event){finish('event',event);return;}
+      seen=latest.id;
+    }
+    if(!world.animals.length || world.time>=horizon){finish('horizon');return;}
+  }while(performance.now()-start<20);
+  if(performance.now()-lastProgress>400){
+    self.postMessage({time:world.time});lastProgress=performance.now();
+  }
+  setTimeout(advance,0);
+}
+self.onmessage=({data})=>{
+  if(data.pause){if(running)finish('pause');return;}
+  world=data.world;running=true;seen=world.events.at(-1)?.id??0;
+  horizon=world.time+100*world.orbit.year;lastProgress=performance.now();advance();
+};

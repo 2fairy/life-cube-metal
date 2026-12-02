@@ -1,0 +1,671 @@
+import {followDescendant} from './genealogy.js';
+import {watchMaterialSite} from './material-trace.js';
+import {heritageText,observedPath,when} from './observation.js';
+import {addressLabel,addressAt} from './atlas-grid.js';
+import {cell,area,points} from './surface.js?v=geodesic2';
+import {plantSign} from './atlas-signs.js';
+import {mountTimeline} from './timeline.js';
+import {describeDiet,rootLight,habitat,LAT,sample,RADIUS,clamp,createWorld,step} from './world.js?v=geodesic2';
+import {renderer,viewScale} from './particle-view.js';
+import {bodyParts} from './body.js';
+import {axes} from './orbit-camera.js';
+import {openingView,tissueView,contactField,bodyView} from './observer-view.js';
+const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),touches=new Map();
+const timeline=mountTimeline($('timeline'),showEvent);
+let render;try{render=renderer(canvas);}catch(error){$('hint').hidden=false;$('hint').textContent=error.message;throw error;}
+let w,zoom=1,targetZoom=1,pivot=[0,0,0],selectedCell=0,lon=0,lat=0,scale=1,width=1,height=1,paused=false,speed=1;
+let selection=null,press=null,dragged=false;
+let lastCensus=-Infinity,initialFood=0;
+let followed=null,lineRoot=null,epochWorker=null,shownEvents=null,shownPerson=null;
+const parameters=new URLSearchParams(location.search);
+const controls={density:'Плотность',foci:'Очаги',proximity:'Близость очагов',cohesion:'Сцепление',moisture:'Влага',nutrition:'Питание'};
+const form=$('initialForm');
+for(const [name,title] of Object.entries(controls)){
+  const label=document.createElement('label'),input=document.createElement('input');
+  input.type='number'; input.name=name; input.min=name==='foci'?1:0; input.max=name==='foci'?12:1;
+  input.step=name==='foci'?'1':'any'; input.required=true;label.append(title,input);$('conditionFields').append(label);
+}
+function optionsFrom(query){
+  const n=Number(query.get('seed'));
+  const seed=query.has('seed')&&Number.isInteger(n)&&n>=0&&n<=0xffffffff?n:crypto.getRandomValues(new Uint32Array(1))[0];
+  const conditions={};
+  for(const name of Object.keys(controls)){
+    if(!query.has(name))continue;
+    const value=Number(query.get(name));
+    if(Number.isFinite(value))conditions[name]=name==='foci'?clamp(Math.round(value),1,12):clamp(value,0,1);
+  }
+  const legacy=query.get('start')==='atlas'||(!query.has('start')&&query.get('population')==='10000');
+  const requested=Number(query.get('population'));
+  const population=Number.isInteger(requested)&&requested>=1&&requested<=10000?requested:legacy?5000:16;
+  return {population,smallStart:!legacy,seed,conditions};
+}
+let cameraTrip=null,wheelAnchor=null,groundView=null;
+function focusWeight(level){return clamp((1-1/level)*1.6,0,1);}
+function cameraFocus(){
+  const weight=focusWeight(zoom);
+  return weight?pivot.map(v=>v*weight):null;
+}
+// Orbit, pan and zoom all operate on one continuous optical path. The
+// destination may move during travel when following a living organism.
+function travelTo(point,level,orbit){
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  wheelAnchor=null;targetZoom=level;
+  if(reduced){cameraTrip=null;pivot=point;zoom=level;if(orbit){lon=orbit.lon;lat=orbit.lat;}return;}
+  cameraTrip={from:pivot.slice(),to:point,start:performance.now(),zoom:Math.log(zoom),orbit:orbit?{lon,lat,dx:Math.atan2(Math.sin(orbit.lon-lon),Math.cos(orbit.lon-lon)),dy:orbit.lat-lat}:null,
+    duration:320+90*Math.abs(Math.log(level/zoom))};
+}
+function focusBody(body,level,index=0){
+  selection=followed=body; selectedCell=clamp(index,0,body.cells-1);
+  travelTo(render.bodyPoint(w,body,selectedCell),level);
+}
+function focusSite(site,level,orbit){
+  followed=null;selectedCell=0;
+  travelTo(site.point??render.sitePoint(w,site.x,site.y)??[0,0,0],level,orbit);
+}
+function playLabel(){ $('pause').textContent=paused?'Продолжить':'Пауза'; }
+function stopEpoch(){if(epochWorker){epochWorker.terminate();epochWorker=null;}}
+function startEpoch(){
+  if(epochWorker)return;
+  paused=false;acc=0;playLabel();
+  const worker=epochWorker=new Worker(new URL('./epoch-worker.js',import.meta.url),{type:'module'});
+  $('hint').hidden=false;$('hint').textContent='До события · год '+Math.floor(w.time/w.orbit.year);
+  worker.onmessage=({data})=>{
+    if(worker!==epochWorker)return;
+    if(!data.world){$('hint').textContent='До события · год '+Math.floor(data.time/w.orbit.year)+' · '+when(data.time);return;}
+    const focusId=selection?.id,followId=followed?.id;
+    w=data.world;stopEpoch();acc=0;
+    paused=data.reason!=='pause'||speed===0;
+    if(focusId){
+      selection=w.animals.find(b=>b.id===focusId)??(lineRoot?followDescendant(w,lineRoot):w.remains.find(r=>r.sourceId===focusId));
+      followed=selection?.id && (followId||lineRoot)?selection:null;
+    }
+    shownEvents=null;shownPerson=null;lastCensus=-Infinity;previousFrame=null;playLabel();
+    const event=data.eventId&&w.events.find(e=>e.id===data.eventId);
+    $('hint').hidden=true;
+    if(event)showEvent(event,true);
+    else if(data.reason==='horizon'){
+      $('hint').hidden=false;$('hint').textContent=w.animals.length?'Прошло 100 модельных лет':'Живых особей больше нет';
+    }
+  };
+  worker.onerror=e=>{
+    stopEpoch();paused=true;playLabel();$('hint').hidden=false;
+    $('hint').textContent='Расчёт остановлен. Последнее состояние на карте: '+when(w.time)+'. '+e.message;
+  };
+  worker.postMessage({world:w});
+}
+function showEvent(event,auto=false){
+  if(!event)return;
+  if(panel)closePanel();
+  // In tracking mode an automatic stop keeps its living branch selected.
+  if(auto&&lineRoot&&selection?.id){
+    $('hint').hidden=false;$('hint').textContent=when(event.time)+' · '+event.title;
+    openPanel('history');return;
+  }
+  lineRoot=null;followed=null;selection={eventRecord:event,text:event.title};
+  focusSite(event,5);
+  canvas.focus();
+}
+function showEvents(){
+  const stamp=w.events.at(-1);
+  if(shownEvents===stamp && $('events').childNodes.length)return;
+  shownEvents=stamp;$('events').replaceChildren();
+  if(!stamp){$('events').textContent='Пока нет событий.';return;}
+  for(const event of w.events.slice().reverse()){
+    const btn=document.createElement('button'),time=document.createElement('time');
+    btn.type='button';time.textContent=when(event.time);btn.append(time,event.title);btn.onclick=()=>showEvent(event);
+    $('events').append(btn);
+  }
+}
+const number=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0});
+const format=v=>number.format(v);
+const habitatRole={aquatic:'water',amphibious:'shore',terrestrial:'soil'};
+const plantNames={algae:'Водоросль',kelp:'Ламинария',reed:'Тростник',snag:'Затопленное растение',grass:'Трава',pine:'Хвойное дерево',crown:'Лиственное дерево'};
+const animalNames={aquatic:'Водный обитатель',amphibious:'Береговой обитатель',terrestrial:'Наземный обитатель'};
+const roleButtons={plant:'findPlant',grazer:'findGrazer',hunter:'findHunter',water:'findWater',shore:'findShore',soil:'findSoil'};
+const panelButtons=[...document.querySelectorAll('[data-panel]')];
+let panel=null,measuring=false;
+function openPanel(id){
+  panel=id;
+  if(id==='life')lastCensus=-Infinity;
+  if(id){measuring=false;$('hint').hidden=true;}
+  for(const button of panelButtons){
+    const active=button.dataset.panel===id;
+    $(button.dataset.panel).hidden=!active;
+    button.setAttribute('aria-expanded',String(active));
+    if(active)$('panelTitle').textContent=button.getAttribute('aria-label');
+  }
+  $('panels').hidden=!id;
+  if(id==='history' && w)timeline.update(w);
+}
+function closePanel(){
+  const trigger=panelButtons.find(button=>button.dataset.panel===panel);
+  openPanel(null);
+  trigger?.focus();
+}
+for(const button of panelButtons)button.onclick=()=>{
+  if(button.dataset.panel===panel)closePanel();
+  else {openPanel(button.dataset.panel);$('fold').focus();}
+};
+$('fold').onclick=closePanel;
+document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(panel){e.preventDefault();closePanel();}else if(measuring){measuring=false;$('hint').hidden=true;}});
+$('measure').onclick=()=>{closePanel();measuring=true;$('hint').textContent='Выберите участок на карте или нажмите Enter для замера в центре.';$('hint').hidden=false;canvas.focus();};
+function mapKey(){
+  const layer=$('layer').value;
+  $('ramp').hidden=layer==='terrain'||layer==='rivers';
+  $('findRiver').hidden=layer!=='rivers';
+  $('ramp').style.background=layer==='core'?'linear-gradient(90deg,#ebdeb5,#9e3324)':layer==='sun'?'linear-gradient(90deg,#3d4d6e,#facd4f)':layer==='heat'?'linear-gradient(90deg,#3d82c9,#ebab42)':layer==='cloud'?'linear-gradient(90deg,#4278ad,#e8ebf2)':layer==='food'?'linear-gradient(90deg,#e1e8cc,#2e8561)':'linear-gradient(90deg,#e3dbba,#574029)';
+  $('mapKey').textContent={core:'От светлого к красному — интенсивность нагрева недр, от 0 до 1.',rivers:'Синий показывает участки стока в геодезическом слое среды.',terrain:'Охра — минеральные зёрна, синий — удержанная вода. Цвет клетки показывает её семейство.',sun:'От ночи к полудню · 0–100% прямого света',heat:'От прохлады к теплу · шкала 0–36 °C модели',cloud:'От ясного неба к облачному · 0–100%',food:'От бледного к зелёному · 0–8 и более единиц питания на участок',organic:'От светлого к тёмному · 0–4 и более единиц перегноя на участок'}[layer];
+}
+$('layer').onchange=mapKey;mapKey();
+
+let last=0,acc=0,pointer=null;
+function reset(options){
+  stopEpoch(); speed=Number($('speed').value)||1;if($('speed').value==='epochs')$('speed').value='1';
+  lineRoot=shownEvents=shownPerson=followed=selection=null;
+  measuring=false;$('hint').hidden=true;lastCensus=-Infinity;
+  wheelAnchor=null;w=createWorld(options);initialFood=w.food.reduce((n,v)=>n+v,0);$('grainEvents').replaceChildren();shownGrainEvent=null;cameraTrip=null;zoom=targetZoom=1;pivot=[0,0,0];selectedCell=0;
+  ({lon,lat}=openingView(w.particles));
+  groundView=null;
+  if(new URLSearchParams(location.search).get('view')!=='world'){
+    const views=[{lon,lat},{lon:lon+Math.PI,lat:-lat},{lon:lon+Math.PI/2,lat:-.35*lat}];
+    for(const view of views){
+      const patch=contactField(w,view);
+      if(patch&&(!groundView||patch.score>groundView.score))groundView={...patch,view};
+    }
+    if(groundView){
+      ({lon,lat}=groundView.view);pivot=groundView.point.slice();zoom=targetZoom=5;
+    }
+  }
+  const query=new URLSearchParams(location.search),requested=Number(query.get('watch'));
+  const subject=query.has('watch')?w.animals.find(b=>b.id===requested):null;
+  if(subject || options.smallStart&&!groundView&&query.get('view')!=='world'){
+    const b=subject??w.animals.find(a=>a.type!=='plant')??w.animals[0];
+    if(b){
+      ({lon,lat}=bodyView(w,b,{lon,lat}));pivot=render.bodyPoint(w,b,0);zoom=targetZoom=5;
+      if(subject)selection=subject;
+    }
+  }
+  paused=false;acc=0;last=performance.now();playLabel();
+  form.elements.population.value=options.population;form.elements.start.value=options.smallStart?'bed':'atlas';
+  form.elements.seed.value=options.seed;$('seedLabel').textContent=options.seed;
+  for(const name of Object.keys(controls))form.elements[name].value=w.particles.conditions[name];
+  previousFrame=null;
+}
+form.onsubmit=e=>{
+  e.preventDefault();const query=new URLSearchParams(new FormData(form));
+  history.replaceState(null,'','?'+query);reset(optionsFrom(query));closePanel();
+};
+function draw(now,interactive){
+  width=canvas.clientWidth;height=canvas.clientHeight;const dpr=Math.min(1.5,devicePixelRatio);
+  if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);}
+  scale=viewScale(zoom,width,height,w);
+  if(lineRoot && selection?.id && !w.animals.includes(selection)){
+    const next=followDescendant(w,selection.id)??followDescendant(w,lineRoot);
+    if(next){selectedCell=0;selection=followed=next;}
+    else{selection={text:'Ветвь №'+lineRoot+' угасла. Живых потомков не осталось.'};followed=null;lineRoot=null;}
+  }
+  if(selection?.site){
+    const grain=selection.site.grain;
+    if(Number.isInteger(grain) && !selection.site.thread&&!selection.site.patch){
+      const k=w.particles.site[grain],n=points[k];
+      selection.site.x=RADIUS*Math.atan2(n[0],n[2]);selection.site.y=LAT*Math.asin(n[1]);
+    }
+    const k=cell(selection.site.x/RADIUS,selection.site.y/LAT);
+    if(w.materialTrace?.site!==k)watchMaterialSite(w,k);
+    if(selection.traceVersion!==w.materialTrace.nextId){
+      const path=observedPath(w,k);selection.trace=path.points;selection.traceText=path.text;selection.traceVersion=w.materialTrace.nextId;
+    }
+  }
+  if(selection?.id && !w.animals.includes(selection))selection=w.remains.find(r=>r.sourceId===selection.id)||null;
+  if(selection?.sourceId && !w.remains.includes(selection))selection=null;
+  if(selection?.id)selectedCell=Math.min(selectedCell,selection.cells-1);
+  if(followed!==selection)followed=null;
+  render(w,axes(lon,lat),scale,width,height,now,w.animals,selection,$('layer').value,zoom,cameraFocus(),selectedCell,interactive);
+  $('level').textContent=(zoom<2?'Мир':zoom<8?'Участок':zoom<18?'Тело':'Срез клетки')+' · '+zoom.toLocaleString('ru-RU',{maximumFractionDigits:1})+'×';
+  $('cellFocus').hidden=!selection?.id||zoom>=27.9;
+  $('nextCell').hidden=!selection?.id||selection.cells<2;
+  $('plus').disabled=targetZoom>=28;$('minus').disabled=targetZoom<=.8;
+  if(selection?.id)$('inspect').textContent=describe(selection)+'\nСемейство №'+selection.lineageId+(zoom>=8?' · клетка '+(selectedCell+1)+'/'+selection.cells+'\nУчасток '+addressLabel(selection.address):'');
+  else if(selection?.sourceId)$('inspect').textContent='Оболочка №'+selection.sourceId+' · осталось '+Math.ceil(selection.fraction*100)+'% · переходит в перегной';
+  else if(selection)$('inspect').textContent=selection.text||'';
+  if(selection?.site){
+    const {x,y}=selection.site,h=sample(w.height,x,y),k=cell(x/RADIUS,y/LAT);
+    $('inspect').textContent=({water:'Вода',shore:'Берег',soil:'Суша'})[habitat(h,w.sea)]+' · свет '+Math.round(sample(w.sun,x,y)*100)+'%'+
+      '\nДоступное питание '+sample(w.food,x,y).toFixed(1)+' · перегной '+sample(w.detritus,x,y).toFixed(1)+' · глубина '+Math.max(0,w.sea-h).toFixed(1)+'\nТемпература '+Math.round(sample(w.temperature,x,y))+' °C · облачность '+Math.round(100*sample(w.cloud,x,y))+'%'+
+      ($('layer').value==='core'?'\nТепло недр '+w.coreHeat[k].toFixed(2)+' · сдвиг высоты '+w.tectonicDrift[k].toFixed(4):'')+
+      ($('layer').value==='rivers'?'\nРасход '+w.riverFlux[k].toFixed(4)+' ед./с · слой пресной воды '+(w.surfaceWater[k]/area[k]).toFixed(3):'')+
+      (zoom>=10?'\nЯчейка '+addressLabel(addressAt(x/RADIUS,y/LAT)):'');
+  }
+  const patch=selection?.site?.patch?w.livingNetwork?.patches?.find(p=>p.id===selection.site.patch):null;
+  const builders=patch?.builders??[];
+  $('builder').hidden=!builders.length;
+  if(builders.length)$('builder').disabled=!builders.some(b=>w.animals.some(a=>a.id===b.bodyId&&b.cell<a.cells));
+  if(selection?.site?.patch){
+    $('inspect').textContent=patch?'Перепонка №'+patch.id+' · семейство №'+patch.family+' · продуцент №'+patch.ownerId+
+      '\nМасса ткани '+number2(patch.mass)+' · прогиб '+number2(patch.foldDepth??0)+
+      (builders.length?' · клеток-строителей '+builders.length:''):
+      'Перепонка №'+selection.site.patch+' распалась';
+  }else if(selection?.site?.thread){
+    const edge=w.livingNetwork?.segments.find(e=>e.id===selection.site.thread);
+    $('inspect').textContent=(edge?'Нить №'+edge.id+' · семейство №'+edge.family+' · продуцент №'+edge.ownerId+'\nМасса ткани '+number2(edge.mass)+' · радиус '+number2(edge.radius):'Нить №'+selection.site.thread+' распалась')+'\n'+$('inspect').textContent;
+  }else if(selection?.site && Number.isInteger(selection.site.grain)){
+    $('inspect').textContent=(selection.grainRecord?grainEventText(selection.grainRecord)+'\n':'')+grainText(selection.site.grain)+'\n'+$('inspect').textContent;
+  }
+  if(selection?.eventRecord){
+    const e=selection.eventRecord;
+    $('inspect').textContent='Запись '+when(e.time)+' · '+e.title+'\n'+e.chain.join(' → ')+'\nНа карте — текущее место события.';
+  }
+  $('material').hidden=!selection?.site;
+  if(selection?.site){
+    const payments=builders.length?'Ткань при образовании получила '+number2(builders.reduce((m,b)=>m+b.amount,0))+
+      ' ед. Вклад клеток — '+builders.slice(0,5).map(b=>'№'+b.bodyId+' ('+(b.cell+1)+') — '+b.amount.toLocaleString('ru-RU',{maximumSignificantDigits:2})).join(', ')+
+      (builders.length>5?' и ещё '+(builders.length-5):'')+'.\n':'';
+    $('material').querySelector('p').textContent=payments+(selection.traceText??'');
+  }
+  $('heritage').hidden=!selection?.id;
+  if(shownPerson!==selection){shownPerson=selection;
+    if(selection?.id)$('heritage').querySelector('p').textContent=heritageText(w,selection.id);
+  }
+  $('followLine').hidden=!selection?.id;
+  $('followLine').setAttribute('aria-pressed',String(!!lineRoot));
+  $('followLine').textContent=lineRoot?'Линия под наблюдением':'Следить за линией';
+  $('readout').hidden=!selection;
+  $('follow').hidden=!selection?.id;$('follow').setAttribute('aria-pressed',String(!!followed));
+  if(lastCensus===-Infinity || (panel==='life' && now-lastCensus>220)){
+    lastCensus=now;
+    const tally={water:0,shore:0,soil:0,hunter:0,plant:0,grazer:0};
+    let multi=0,swimmers=0;
+    for(const a of w.animals){
+    tally[habitatRole[a.ecotype]]++;
+    if(a.type==='plant'||a.type==='hunter'||a.type==='grazer')tally[a.type]++;if(a.cells>1)multi++;if(a.genes.aquatic && a.type!=='plant' && sample(w.height,a.x,a.y)<w.sea)swimmers++;}
+    for(const key of Object.keys(tally)){$(key).textContent=format(tally[key]);$(roleButtons[key]).disabled=!tally[key];}
+  $('findHunter').title='Найти особь, в недавнем рационе которой преобладает живая добыча';
+  const merger=w.lastMerger;
+  $('socialEvent').textContent=merger && w.time-merger.time<9?'Объединение '+merger.ids.map(id=>'№'+id).join(' и ')+' → №'+merger.id:'';
+  $('socialEvent').hidden=!$('socialEvent').textContent;
+  const patches=w.livingNetwork?.patches??[];
+  $('tissueCount').textContent=format(patches.length);$('findTissue').disabled=!patches.length;
+  $('groupCount').textContent=w.groups.length;
+  $('findGroup').disabled=!w.groups.length;
+  $('findBody').disabled=!multi;$('bodyCount').textContent=format(multi);
+  $('swimmers').textContent=format(swimmers);$('findSwimmer').disabled=!swimmers;
+  $('count').textContent=format(w.animals.length)+' особей';
+  $('cycle').textContent=multi+' многоклеточных · родилось '+format(w.births)+' · погибло '+format(w.deaths);
+  }
+  if($('layer').value==='rivers')$('findRiver').disabled=!w.riverTo.some((to,k)=>to>=0&&w.riverFlux[k]>.002);
+  const orbit=w.orbit;
+  $('orbiter').style.left=(50+50*(orbit.ox+orbit.e))+'%';$('orbiter').style.top=(50-50*orbit.oy)+'%';
+  $('orbitData').textContent='Расстояние '+orbit.distance.toFixed(2)+' от средней дистанции · поток '+Math.round(100*orbit.flux)+'%';
+  if(panel==='history'){timeline.update(w);showEvents();particleHistory();}
+  if(panel==='environment'){
+    $('foodInitial').textContent=format(initialFood);
+    $('foodCurrent').textContent=format(w.food.reduce((n,v)=>n+v,0));depositTotals();
+  }
+  $('clock').textContent=when(w.time);$('clock').dataset.seconds=w.time;
+  $('production').textContent=format(w.photosynthesis);$('pasture').textContent=format(w.grazed);$('return').textContent=format(w.recycled);
+
+}
+$('findRiver').onclick=()=>{
+  let best=-1;
+  for(let k=0;k<w.riverFlux.length;k++) {
+    if(w.riverTo[k]>=0 && (best<0 || w.riverFlux[k]>w.riverFlux[best]))best=k;
+  }
+  if(best<0)return;
+  const [x,y,z]=points[best];
+  selection={site:{x:Math.atan2(x,z)*RADIUS,y:Math.asin(y)*LAT}};focusSite(selection.site,5);
+  closePanel();canvas.focus();
+};
+// The observer locates an existing, connected part of the best-developed
+// organism. This affects the camera alone; the tissue already exists.
+$('findContact').onclick=()=>{
+  const field=contactField(w,{lon,lat},groundView?.id);
+  if(!field){$('hint').textContent='В этом ракурсе нет доступной опоры.';$('hint').hidden=false;return;}
+  groundView=field;lineRoot=followed=null;selection=w.animals.find(b=>b.id===field.id);selectedCell=field.cell;
+  travelTo(field.point,5);closePanel();canvas.focus();
+};
+$('findTissue').onclick=()=>{
+  const faces=w.livingNetwork?.patches??[],joint=new Map(),unseen=new Set(faces);
+  for(const p of faces)for(const edge of p.ribs){
+    if(!joint.has(edge))joint.set(edge,[]);
+    joint.get(edge).push(p);
+  }
+  const groups=[];
+  for(const seed of faces){
+    if(!unseen.delete(seed))continue;
+    const g={faces:[],area:0,x:0,y:0,z:0},stack=[seed];
+    while(stack.length){
+      const p=stack.pop(),area=p.mass/p.thickness;
+      g.faces.push(p);g.area+=area;
+      for(const node of [p.a,p.b,p.c]){
+        g.x+=node.x*area/3;g.y+=node.y*area/3;g.z+=node.z*area/3;
+      }
+      for(const edge of p.ribs)for(const neighbour of joint.get(edge)){
+        if(neighbour.ownerId===seed.ownerId&&unseen.delete(neighbour))stack.push(neighbour);
+      }
+    }
+    groups.push(g);
+  }
+  const segments=new Map(w.livingNetwork?.segments.map(e=>[e.id,e])??[]);
+  const atNode=new Map();
+  for(const e of segments.values()){
+    if(!e.conducted&&!(e.flowNow>0))continue;
+    for(const n of [e.a,e.b]){
+      if(!atNode.has(n))atNode.set(n,[]);
+      atNode.get(n).push(e);
+    }
+  }
+  for(const g of groups){
+    const nodes=new Set(),builders=new Set();let bentArea=0;
+    for(const f of g.faces){
+      const area=f.surfaceArea??f.mass/f.thickness;
+      bentArea+=area*Math.min(1,(f.foldDepth??0)/Math.max(.001,Math.sqrt(area)));
+      for(const node of [f.a,f.b,f.c])nodes.add(node);
+      for(const b of f.builders??[])builders.add(b.bodyId+':'+b.cell);
+    }
+    let forks=0,activeForks=0;
+    for(const node of nodes){
+      const vessels=atNode.get(node)??[];
+      if(vessels.length>=3)forks++;
+      if(vessels.filter(e=>e.flowNow>0).length>=3)activeForks++;
+    }
+    // A rib may cease conducting between meals while its paid structure
+    // remains intact. Count both the distal vessels and the incoming petiole.
+    g.forks=forks;g.activeForks=activeForks;g.bentArea=bentArea;g.builders=builders.size;
+    g.branched=Number(forks>0&&g.faces.length>=4&&bentArea>.08*g.area);
+    g.score=(bentArea*(1+Math.min(3,forks))+.12*g.area)*(1+.3*Math.log1p(g.builders));
+  }
+  groups.sort((a,b)=>b.branched-a.branched||b.score-a.score||b.area-a.area);
+  if(!groups.length)return;
+  const n=groups.findIndex(g=>g.faces.some(p=>p.id===selection?.site?.patch));
+  const g=groups[(n+1)%groups.length];
+  const centre=[g.x/g.area,g.y/g.area,g.z/g.area];let face,point,distance=Infinity;
+  for(const p of g.faces){
+    const v=['x','y','z'].map(k=>(p.a[k]+p.b[k]+p.c[k])/3);
+    const d=Math.hypot(...v.map((q,i)=>q-centre[i]));
+    const offset=g.builders&&!p.builders?.length?Math.sqrt(g.area):0;
+    if(d+offset<distance){face=p;point=v;distance=d+offset;}
+  }
+  const v=points[face.site],site={x:RADIUS*Math.atan2(v[0],v[2]),y:LAT*Math.asin(v[1]),point,patch:face.id,selectionFacts:{faces:g.faces.length,area:g.area,bentArea:g.bentArea,forks:g.forks,conductingForks:g.activeForks,contributingCells:g.builders,ownerId:face.ownerId}};
+  const orbit=tissueView(w,g.faces,centre,{lon,lat});
+  const owner=w.livingNetwork.owners.get(face.ownerId),stalk=owner?.root;
+  if(stalk){
+    // Leave room at the base for the support and at the far end for the rim.
+    site.point=centre.map((v,i)=>.84*v+.16*[stalk.x,stalk.y,stalk.z][i]);
+  }
+  selection={site};lineRoot=null;focusSite(site,5,orbit);closePanel();canvas.focus();
+};
+const processName={capture:'Захват зерна',rupture:'Разрыв связи',accretion:'Перенос минерала',sprout:'Рост минеральной ветви',bridge:'Замыкание перемычки','bridge rupture':'Разрыв перемычки'};
+const number2=v=>v.toLocaleString('ru-RU',{maximumFractionDigits:2});
+let shownGrainEvent=null;
+function particleHistory(){
+  const records=w.particles.events,host=$('grainEvents');
+  if(shownGrainEvent===records.at(-1)&&host.childElementCount)return;
+  // Keep the item under the pointer or keyboard focus available while the
+  // simulation continues to generate events.
+  if(host.childElementCount && (host.matches(':hover')||host.contains(document.activeElement)))return;
+  shownGrainEvent=records.at(-1);
+  if(!records.length){host.textContent='Пока нет изменений.';return;}
+  const recent=records.slice(-8).reverse();
+  const buttons=new Map([...host.children].map(node=>[node.record,node]));
+  for(const node of [...host.childNodes])if(!recent.includes(node.record))node.remove();
+  for(let n=recent.length-1;n>=0;n--){
+    const record=recent[n];if(buttons.has(record))continue;
+    const btn=document.createElement('button');btn.type='button';btn.record=record;
+    btn.textContent=when(record.time)+' · '+(processName[record.kind]??record.kind);
+    btn.onclick=()=>{
+      const i=record.receiverGrain??record.grain,p=w.particles,k=p.site[i],v=points[k];
+      const site={x:RADIUS*Math.atan2(v[0],v[2]),y:LAT*Math.asin(v[1]),grain:i,point:[p.x[i],p.y[i],p.z[i]]};
+      selection={site,grainRecord:record};lineRoot=null;focusSite(site,8);closePanel();canvas.focus();
+    };
+    host.prepend(btn);
+  }
+}
+function depositTotals(){
+  const p=w.particles,s=p.stats;
+  const rows=[['Масса минерала на старте',number2(s.initialMass)],['Захвачено зёрен',format(s.captured)],['Разорвано связей',format(s.broken)],['Перенесено минерала',number2(s.accretedMass)],['Замкнулось перемычек',format(s.bridges??0)],['Связано сейчас',format(p.crossBonds?.length??0)],['Масса живых нитей',number2(w.livingNetwork?.mass??0)]];
+  const host=$('depositTotals');
+  for(const [i,[label,value]] of rows.entries()){
+    if(!host.children[i]){const div=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;div.append(dt,dd);host.append(div);}
+    host.children[i].lastChild.textContent=value;
+  }
+}
+function grainText(i){
+  if(!Number.isInteger(i))return '';
+  const p=w.particles;
+  const bonded=p.bond[i]>=0?'связь с №'+p.bond[i]:p.bound[i]?'в основании':'свободно';
+  return 'Зерно №'+i+' · '+bonded+'\nМасса '+number2(p.mass[i])+' · радиус '+number2(p.radius[i])+' · вода '+number2(p.water[i]);
+}
+function grainEventText(e){
+  const pair=e.donorGrain!=null?' · №'+e.donorGrain+' → №'+e.receiverGrain:' · зёрна №'+e.grain+' и №'+e.target;
+  const cause=e.producer>0?' · продуцент №'+e.producer:'';
+  const note=e.hops>0?' · переходов по связям '+e.hops:'';
+  return when(e.time)+' · '+(processName[e.kind]??e.kind)+pair+' · '+number2(e.amount)+' ед.'+cause+note;
+}
+function describe(b){
+  const who=(b.type==='plant'?plantNames[plantSign(b)]:animalNames[b.ecotype])+' №'+b.id+' · '+b.cells+' кл.';
+  const light=Math.round(100*rootLight(w,b.root));
+  if(b.type==='plant')return who+'\n'+(b.uptake>0?'Усвоено '+b.uptake.toFixed(3)+' ед. за шаг':light<2?'Ночной покой':'Укоренено')+' · свет у корня '+light+'%'+(b.lastCultivation?' · получено питание от №'+b.lastCultivation.carrierId:'');
+  const action=b.sharing?'Передаёт пищу соседу':b.defending?'Вытесняет чужака':b.grazing?'Ест растение':b.breakingDown?'Разлагает органику':b.hunting?'Преследует добычу':b.scar?'Уходит после укуса':b.load>.15?'Переносит грунт':b.rest?'Остановилась':b.crawl?(b.crawl.last?.travel>0?'Ползёт':b.crawl.support?'Опирается':'Остановилась'):'Движется';
+  const support=b.crawl?.support;
+  const surface=support?.kind==='cell'?'Опора — клетка '+((support.part??0)+1)+' особи №'+support.id:
+    support?.kind==='grain'?'Опора — зерно №'+support.id:b.crawl?'Без опоры':'';
+  return who+'\n'+action+(b.lastMeal?.sourceId?' · пища от №'+b.lastMeal.sourceId:' · запас '+b.energy.toFixed(1))+
+    (surface?'\n'+surface:'')+'\n'+describeDiet(b)+(b.group?' · группа №'+b.group.id:'');
+}
+$('followLine').onclick=()=>{lineRoot=lineRoot?null:selection.id;followed=lineRoot?selection:null;previousFrame=null;};
+$('follow').onclick=()=>{lineRoot=null;followed=followed?null:selection;$('follow').setAttribute('aria-pressed',String(!!followed));};
+$('findGroup').onclick=()=>{
+  const active=w.groups.filter(g=>g.members.some(b=>b.energy>0 && b.group===g));
+  if(!active.length)return;
+  const g=active[(active.indexOf(followed?.group)+1)%active.length];
+  const members=g.members.filter(b=>b.energy>0 && b.group===g);
+  followed=members.find(b=>b.defending)||members.reduce((a,b)=>a.bonds.size>b.bonds.size?a:b);
+  lineRoot=null;focusBody(followed,5);
+  closePanel();canvas.focus();
+};
+for(const [type,id] of Object.entries({...roleButtons,swimmer:'findSwimmer',body:'findBody'}))$(id).onclick=()=>{
+  const matches=w.animals.filter(a=>type==='body'?a.cells>1:type==='swimmer'?a.type!=='plant' && a.genes.aquatic && sample(w.height,a.x,a.y)<w.sea:['water','shore','soil'].includes(type)?habitatRole[a.ecotype]===type:a.type===type);
+  if(!matches.length)return;
+  followed=matches[(matches.indexOf(followed)+1)%matches.length];
+  lineRoot=null;focusBody(followed,5);
+  closePanel();canvas.focus();
+};
+// Keep the point between the fingers or under the wheel at the same
+// projected location. Only the focus depth comes from the actual picked surface.
+function anchorForZoom(level,from,to){
+  const current=cameraFocus()??[0,0,0],weight=focusWeight(level);
+  if(!weight)return pivot.slice();
+  const nextScale=viewScale(level,width,height,w),basis=axes(lon,lat);
+  const x=(from.x-width/2)/scale-(to.x-width/2)/nextScale;
+  const y=(from.y-height/2)/scale-(to.y-height/2)/nextScale;
+  const hit=render.siteAt(from.x,from.y)?.point;
+  const dz=hit?hit.reduce((sum,v,i)=>sum+(v-current[i])*basis[2][i],0):0;
+  const depth=dz*(1-Math.min(scale,nextScale)/Math.max(scale,nextScale));
+  return current.map((v,i)=>(v+x*basis[0][i]+y*basis[1][i]+depth*basis[2][i])/weight);
+}
+function zoomAt(z,s){
+  const level=clamp(z,.8,28);
+  if(level===targetZoom)return;
+  if(s&&!followed){
+    cameraTrip=null;wheelAnchor=s;targetZoom=level;
+    return;
+  }
+  wheelAnchor=null;
+  if(!followed&&level>targetZoom&&selection?.id){
+    followed=selection;
+    travelTo(render.bodyPoint(w,followed,selectedCell),level);
+    return;
+  }
+  if(cameraTrip){travelTo(cameraTrip.to,level);return;}
+  targetZoom=level;
+}
+function inspect(s){
+  const hit=render.siteAt(s.x,s.y);
+  if(measuring || panel==='environment'){
+    if(hit){lineRoot=followed=null;selectedCell=0;measuring=false;$('hint').hidden=true;selection={site:hit};if(matchMedia('(max-width:680px)').matches)closePanel();}
+    return;
+  }
+  const picked=render.pickCell(s.x,s.y);
+  lineRoot=followed=null;
+  if(picked){selection=picked.body;selectedCell=picked.index;}
+  else{selection=hit?{site:hit}:null;selectedCell=0;}
+}
+$('builder').onclick=()=>{
+  const patch=w.livingNetwork?.patches.find(p=>p.id===selection?.site?.patch);
+  const rows=(patch?.builders??[]).slice().sort((a,b)=>b.amount-a.amount);
+  for(const row of rows){
+    const cell=w.animals.find(b=>b.id===row.bodyId&&row.cell<b.cells);
+    if(cell){lineRoot=null;focusBody(cell,5,row.cell);break;}
+  }
+};
+$('cellFocus').onclick=()=>{if(selection?.id)focusBody(selection,28,selectedCell);};
+$('nextCell').onclick=()=>{if(selection?.id)focusBody(selection,Math.max(1,targetZoom),(selectedCell+1)%selection.cells);};
+$('overview').onclick=()=>{followed=null;travelTo(pivot.slice(),1);};
+function coords(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top};}
+canvas.onpointerdown=e=>{
+  canvas.setPointerCapture(e.pointerId);pointer=coords(e);press=pointer;dragged=touches.size>0;touches.set(e.pointerId,pointer);
+};
+canvas.onpointermove=e=>{
+  const s=coords(e),old=touches.get(e.pointerId);pointer=s;if(!old)return;
+  if(press && Math.hypot(s.x-press.x,s.y-press.y)>4)dragged=true;
+  if(touches.size===2){
+    const other=[...touches.entries()].find(([id])=>id!==e.pointerId)[1];
+    const d=Math.hypot(s.x-other.x,s.y-other.y),prev=Math.hypot(old.x-other.x,old.y-other.y);
+    if(prev>1){
+      const midpoint=p=>({x:(p.x+other.x)/2,y:(p.y+other.y)/2});
+      const level=clamp(zoom*d/prev,.8,28);
+      pivot=anchorForZoom(level,midpoint(old),midpoint(s));
+      cameraTrip=null;wheelAnchor=null;followed=null;zoom=targetZoom=level;
+      scale=viewScale(zoom,width,height,w);
+    }
+  }else if(e.shiftKey && zoom>1.01){
+    cameraTrip=null;
+    const focus=cameraFocus()??pivot,f=axes(lon,lat);
+    const blend=Math.min(1,(1-1/zoom)*1.6);
+    pivot=focus.map((v,i)=>(v-((s.x-old.x)*f[0][i]+(s.y-old.y)*f[1][i])/scale)/blend);
+    followed=null;lineRoot=null;
+  }else{
+    if(cameraTrip)cameraTrip.orbit=null;
+    const gain=3.5/Math.min(width,height);lon-=(s.x-old.x)*gain;lat=clamp(lat-(s.y-old.y)*gain,-1.56,1.56);
+  }
+  touches.set(e.pointerId,s);
+};
+canvas.onpointerup=e=>{if(!dragged && touches.size===1)inspect(coords(e));touches.delete(e.pointerId);};
+canvas.onpointercancel=e=>{dragged=true;touches.delete(e.pointerId);};
+canvas.onpointerleave=()=>{pointer=null;};
+canvas.addEventListener('wheel',e=>{e.preventDefault();zoomAt(targetZoom*Math.exp(-clamp(e.deltaY,-300,300)*.003),coords(e));},{passive:false});
+canvas.onkeydown=e=>{
+  const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+  if(e.key==='Enter'){e.preventDefault();inspect({x:width/2,y:height/2});}
+  if(dir){e.preventDefault();if(cameraTrip)cameraTrip.orbit=null;lon+=dir[0]*.15;lat=clamp(lat+dir[1]*.15,-1.56,1.56);}
+  if(e.key==='+'||e.key==='=')zoomAt(targetZoom*1.5);if(e.key==='-')zoomAt(targetZoom/1.5);
+  if(e.code==='Space'){e.preventDefault();$('pause').click();}
+};
+$('plus').onclick=()=>zoomAt(targetZoom*1.6);$('minus').onclick=()=>zoomAt(targetZoom/1.6);
+$('new').onclick=()=>{
+  const q=new URLSearchParams(),count=w.history[0].total;
+  if(count!==16)q.set('population',String(count));
+  if(!w.smallStart)q.set('start','atlas');
+  history.replaceState(null,'',location.pathname+(q.size?'?'+q:''));
+  reset(optionsFrom(q));
+};
+$('speed').onchange=e=>{
+  speed=Number(e.target.value)||0;
+  if(!speed)startEpoch();
+  else if(epochWorker)epochWorker.postMessage({pause:true});
+};
+$('pause').onclick=()=>{
+  if(epochWorker){epochWorker.postMessage({pause:true});return;}
+  if(paused&&!speed){startEpoch();return;}
+  paused=!paused;playLabel();
+};
+let previousFrame=null;
+function frame(t){const dt=Math.min(.09,(t-last)/1000);last=t;
+  if(cameraTrip){
+    const t0=cameraTrip;
+    const frac=clamp((t-t0.start)/t0.duration,0,1),k=frac*frac*(3-2*frac);
+    const dest=followed?render.bodyPoint(w,followed,selectedCell):t0.to;
+    pivot=dest.map((v,i)=>t0.from[i]*(1-k)+v*k);
+    if(t0.orbit){lon=t0.orbit.lon+t0.orbit.dx*k;lat=t0.orbit.lat+t0.orbit.dy*k;}
+    zoom=Math.exp(t0.zoom*(1-k)+Math.log(targetZoom)*k);
+    if(frac===1){zoom=targetZoom;cameraTrip=null;}
+  }else if(Math.abs(targetZoom-zoom)>1e-4){
+    const next=Math.exp(Math.log(zoom)+Math.log(targetZoom/zoom)*(1-Math.exp(-dt*10)));
+    const level=Math.abs(targetZoom-next)<.002?targetZoom:next;
+    if(wheelAnchor)pivot=anchorForZoom(level,wheelAnchor,wheelAnchor);
+    zoom=level;if(zoom===targetZoom)wheelAnchor=null;
+  }
+  if(!paused && !epochWorker && speed){acc=Math.min(.5,acc+dt*speed);for(let n=0;acc>=.125 && n<2;n++){step(w,.125);acc-=.125;}}
+  if(followed&&!cameraTrip)pivot=render.bodyPoint(w,followed,selectedCell);
+  const interactive=!!cameraTrip||Math.abs(zoom-targetZoom)>.015||(touches.size>0&&dragged);
+  const state=[w,w.time,w.revision,interactive,zoom,lon,lat,pivot[0],pivot[1],pivot[2],selection,selectedCell,followed,lineRoot,panel,$('layer').value,canvas.clientWidth,canvas.clientHeight,devicePixelRatio];
+  if(!previousFrame || state.some((v,i)=>v!==previousFrame[i])){draw(t,interactive);previousFrame=state;}
+  requestAnimationFrame(frame);
+}
+// A read-only measurement of the same world shown by this observer. Used by the
+// reproducible browser checks; taking a sample never advances the model or camera.
+export function visibleCellAt(x,y){
+  const hit=render.pickCell(x,y);
+  return hit?{id:hit.body.id,cell:hit.index}:null;
+}
+// Read the contact and position of one living body without changing the
+// observer or the running world. Used for fixed-camera trajectory measurements.
+export function readCrawlerSamples(){
+  const rows=[];
+  for(const b of w.animals){
+    const c=b.crawl;if(!c)continue;
+    const pos=b.bodyPose?.[0];if(!pos)continue;
+    rows.push([b.id,pos.x,pos.y,pos.z,c.support?.kind==='cell'?c.support.id:0,
+      c.last?.time===w.time?(c.last.attainedLiveTravel??0):0]);
+  }
+  return rows;
+}
+export function readCrawler(id=groundView?.id){
+  const b=w.animals.find(b=>b.id===id);
+  if(!b)return null;
+  const position=render.bodyPoint(w,b,0),basis=axes(lon,lat),focus=cameraFocus()??[0,0,0];
+  const screenAxis=axis=>scale*axis.reduce((sum,k,i)=>sum+k*(position[i]-focus[i]),0);
+  return {id:b.id,worldTime:w.time,position,screen:[width/2+screenAxis(basis[0]),height/2+screenAxis(basis[1])],
+    radius:bodyParts(b)[0].r,support:b.crawl?.support??null,last:b.crawl?.last??null,
+    liveDistance:b.crawl?.liveDistance??0};
+}
+export function readCameraObservation(){
+  const focus=cameraFocus(),basis=axes(lon,lat);
+  let selected=null;
+  if(selection?.id){
+    const position=render.bodyPoint(w,selection,selectedCell);
+    const offset=position.map((v,i)=>v-(focus?.[i]??0));
+    const onScreen=axis=>scale*offset.reduce((sum,v,i)=>sum+axis[i]*v,0);
+    selected={id:selection.id,lineage:selection.lineageId,cell:selectedCell,cells:selection.cells,position,
+      screen:[width/2+onScreen(basis[0]),height/2+onScreen(basis[1])],
+      radiusPx:bodyParts(selection)[selectedCell].r*scale};
+  }
+  return {camera:{longitude:lon,latitude:lat,zoom,focus},selected};
+}
+export function readObservation(){
+  const p=w.particles;
+  const bytes=new DataView(new ArrayBuffer(8));let checksum=2166136261;
+  function mix(value){
+    bytes.setFloat64(0,value,true);
+    checksum=Math.imul(checksum^bytes.getUint32(0,true),16777619);
+    checksum=Math.imul(checksum^bytes.getUint32(4,true),16777619);
+  }
+  for(const field of [p.x,p.y,p.z,p.mass,p.water,p.bound,p.fineMass,p.film,w.food,w.detritus]){
+    if(!field)continue;
+    for(const value of field)mix(value);
+  }
+  for(const b of w.animals){mix(b.id);mix(b.x);mix(b.y);mix(b.cells);mix(b.energy);mix(b.contactOffset?.x??0);mix(b.contactOffset?.y??0);mix(b.contactOffset?.z??0);}
+  for(const e of w.livingNetwork?.segments??[]){mix(e.mass);mix(e.a.x);mix(e.a.y);mix(e.a.z);mix(e.b.x);mix(e.b.y);mix(e.b.z);}
+  for(const patch of w.livingNetwork?.patches??[]){
+    mix(patch.id);mix(patch.mass);mix(patch.foldDepth??0);
+    for(const node of [patch.center,...(patch.edgeMids??[])])if(node){mix(node.x);mix(node.y);mix(node.z);}
+  }
+  const picked=selection?.site?.patch?w.livingNetwork?.patches.find(f=>f.id===selection.site.patch):null;
+  return {smallStart:!!w.smallStart,availableFood:w.food.reduce((n,v)=>n+v,0),contactField:groundView,sheetAtSelection:selection?.site?.selectionFacts??null,
+    patchBuilders:picked?.builders??[],seed:w.seed,time:w.time,initialPopulation:w.history[0]?.total,founders:w.inoculum?.founders??w.history[0]?.total,
+    population:w.animals.length,births:w.births,deaths:w.deaths,checksum:checksum>>>0,
+    grains:p.used??p.mass.length,raster:render.stats,contacts:w.contactStats,conditions:{...p.conditions},stats:{...p.stats,currentBridges:p.crossBonds?.length??0,filaments:w.livingNetwork?.segments.length??0,
+      patches:w.livingNetwork?.patches?.length??0,filamentMass:w.livingNetwork?.mass??0,filamentRuptures:w.livingNetwork?.strainBreaks??0},
+    ...readCameraObservation(),paused};
+}
+reset(optionsFrom(parameters));requestAnimationFrame(frame);
