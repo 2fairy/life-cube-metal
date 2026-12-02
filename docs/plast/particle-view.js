@@ -171,6 +171,12 @@ export function renderer(canvas){
     if(z<depth[at])return;
     pixels[at]=ink;ids[at]=id;depth[at]=z;
   }
+  function inkOver(under,ink,coverage){
+    const r=under&255,g=(under>>>8)&255,b=(under>>>16)&255;
+    return hex(Math.round(r+((ink&255)-r)*coverage),
+      Math.round(g+(((ink>>>8)&255)-g)*coverage),
+      Math.round(b+(((ink>>>16)&255)-b)*coverage));
+  }
   function mark(x,y,z,r,ink,id){
     const size=Math.max(1,Math.round(r)),left=Math.round(x-(size-1)*.5),top=Math.round(y-(size-1)*.5);
     for(let j=Math.max(0,top);j<Math.min(rows,top+size);j++)for(let i=Math.max(0,left);i<Math.min(cols,left+size);i++){
@@ -181,14 +187,20 @@ export function renderer(canvas){
   // Raster values express real depth over the fitted extent rather than
   // normal gradients on a sphere. Each material has five unblended tones.
   function depthTone(z){return 1.65+1.6*(z/scale+dot(focus,frame[2]))/reach;}
-  function line(a,b,width,pal,id,other=id){
+  function line(a,b,width,pal,id,coverage){
     const from=project(a.x,a.y,a.z),to=project(b.x,b.y,b.z);
     const dx=to.x-from.x,dy=to.y-from.y,dz=to.z-from.z;
     if(!visible((from.x+to.x)/2,(from.y+to.y)/2,(from.z+to.z)/2,Math.max(Math.abs(dx),Math.abs(dy),Math.abs(dz))*.5+width))return;
     const n=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))/Math.max(1,width*.65)));
     for(let i=0;i<=n;i++){
       const t=i/n,z=from.z+t*dz;
-      mark(from.x+t*dx,from.y+t*dy,z,width,hue(pal,depthTone(z)+.35),i*2<n?id:other);
+      const x=from.x+t*dx,y=from.y+t*dy,ink=hue(pal,depthTone(z)+.2);
+      const size=Math.max(1,Math.round(width)),left=Math.round(x-(size-1)/2),top=Math.round(y-(size-1)/2);
+      for(let v=Math.max(0,top);v<Math.min(rows,top+size);v++)for(let u=Math.max(0,left);u<Math.min(cols,left+size);u++){
+        const at=v*cols+u;
+        if(z<depth[at]||ids[at]===id)continue;
+        pixels[at]=inkOver(pixels[at],ink,coverage);depth[at]=z;ids[at]=id;
+      }
     }
   }
   function triangle(a,b,c,ink,id,opacity=1){
@@ -202,14 +214,7 @@ export function renderer(canvas){
       const z=a.z+u*(b.z-a.z)+v*(c.z-a.z),at=y*cols+x;
       if(z<depth[at])continue;
       if(opacity===1)pixels[at]=ink;
-      else{
-        const under=pixels[at];
-        const channel=shift=>{
-          const before=(under>>>shift)&255,after=(ink>>>shift)&255;
-          return Math.round(before+(after-before)*opacity);
-        };
-        pixels[at]=hex(channel(0),channel(8),channel(16));
-      }
+      else pixels[at]=inkOver(pixels[at],ink,opacity);
       ids[at]=id;depth[at]=z;
     }
   }
@@ -381,12 +386,27 @@ export function renderer(canvas){
     const projected=new Map();
     function screen(n){let v=projected.get(n);if(!v){v=project(n.x,n.y,n.z);projected.set(n,v);}return v;}
     const patches=net.patches??[],segments=net.segments??[];
+    const cover=new Map();
+    for(const f of patches){
+      if(!(f.mass>0&&f.thickness>0))continue;
+      for(const rib of f.ribs??[]){
+        const sides=cover.get(rib);
+        if(sides){sides.count++;sides.depth=Math.min(sides.depth,.5*f.thickness);}
+        else cover.set(rib,{count:1,depth:.5*f.thickness});
+      }
+    }
     for(let i=0;i<segments.length;i++){
       const e=segments[i];if(!(e.mass>0&&e.radius>0))continue;
       const pal=family(w,{lineageId:e.family}),id=p.count+i+1;
-      const width=clamp(e.radius*scale*(e.vascular||e.petiole?1.35:.65),1,1+ratio*(e.vascular?4:2));
-      if(e.mid){line(e.a,e.mid,width,pal,id);line(e.mid,e.b,width,pal,id);}
-      else line(e.a,e.b,width,pal,id);
+      const sides=cover.get(e.id),burial=sides?.count>=2?sides.depth:0;
+      // A rib embedded between adjacent walls only exposes its protruding
+      // circular segment. A free edge and an isolated filament remain exposed.
+      const chord=2*Math.sqrt(Math.max(0,e.radius*e.radius-burial*burial));
+      if(chord<=0)continue;
+      const width=chord*scale;
+      const coverage=Math.min(1,width)*(-Math.expm1(-24*chord));
+      if(e.mid){line(e.a,e.mid,width,pal,id,coverage);line(e.mid,e.b,width,pal,id,coverage);}
+      else line(e.a,e.b,width,pal,id,coverage);
     }
     const surfaces=[];
     for(let i=0;i<patches.length;i++){

@@ -477,8 +477,21 @@ function grainEventText(e){
 }
 function describe(b){
   const who=(cellRoles[b.type]??cellRoles[b.ecotype]??'Обитатель')+' №'+b.id+' · '+b.cells+' кл.';
-  const light=Math.round(100*rootLight(w,b.root));
-  if(b.type==='plant')return who+'\n'+(b.uptake>0?'Усвоено '+b.uptake.toFixed(3)+' ед. за шаг':light<2?'Ночной покой':'Укоренено')+' · свет у корня '+light+'%'+(b.lastCultivation?' · получено питание от №'+b.lastCultivation.carrierId:'');
+  if(b.type==='plant'){
+    const p=w.particles,support=b.supportGrain;
+    const site=b.exchangeSite??b.root;
+    const lightSite=p?.starterSites && support>=0?(site>=0?site:p.site[support]):b.root;
+    const light=Math.round(100*rootLight(w,lightSite));
+    const received=b.uptake>0?'Усвоено '+b.uptake.toFixed(3)+' ед. за шаг':null;
+    let status='Укоренено';
+    if(p&&!(support>=0))status='Нет минеральной опоры';
+    else if(p&&!(p.water[support]>0))status='Сухой контакт';
+    else if(site<0&&!b.rootStock?.amount)status='Нет контакта с питательным грунтом';
+    else if(light<2)status='Ночной покой';
+    else if(!(w.food[site]>0)&&!b.rootStock?.amount)status='Питание у корня исчерпано';
+    return who+'\n'+(received??status)+' · свет '+light+'% · запас '+number2(b.energy)+
+      (b.lastCultivation?' · получено питание от №'+b.lastCultivation.carrierId:'');
+  }
   const action=b.sharing?'Передаёт пищу соседу':b.defending?'Вытесняет чужака':b.grazing?'Ест растение':b.breakingDown?'Разлагает органику':b.hunting?'Преследует добычу':b.scar?'Уходит после укуса':b.load>.15?'Переносит грунт':b.rest?'Остановилась':b.crawl?(b.crawl.last?.travel>0?'Ползёт':b.crawl.support?'Опирается':'Остановилась'):'Движется';
   const support=b.crawl?.support;
   const surface=support?.kind==='cell'?'Опора — клетка '+((support.part??0)+1)+' особи №'+support.id:

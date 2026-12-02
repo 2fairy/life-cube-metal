@@ -154,7 +154,8 @@ export function mountTimeline(host) {
     if (w === world && history === rows && history.length === count && latest === last) return;
     // The high-speed worker sends clones of the same world. Keep a past
     // census selected across these snapshots until the observer returns.
-    if (!world || !w || w.seed !== world.seed || (last && latest && latest.time < last.time)) live = true;
+    const sameSeed = Number.isInteger(w?.seed) && w.seed === world?.seed;
+    if ((w !== world && !sameSeed) || (last && latest && latest.time < last.time)) live = true;
     world = w;
     rows = history;
     last = latest;
